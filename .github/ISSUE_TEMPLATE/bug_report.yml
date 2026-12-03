@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: zen
+    attributes:
+      label: Zen version
+      description: From `about:support` or Settings > About.
+      placeholder: e.g. 1.25b
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: e.g. CachyOS, COSMIC
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors
+      description: Open the Browser Console (Ctrl+Shift+J), filter for "Zen Tab Snooze" and paste what shows up.
+      render: text

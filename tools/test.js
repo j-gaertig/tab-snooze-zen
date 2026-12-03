@@ -1,0 +1,314 @@
+// End-to-end checks for Zen Tab Snooze, run in a live test Zen:
+//   python3 tools/mn.py jsfile tools/test.js
+// Wrapped in an async function so it also parses as a plain script.
+return (async () => {
+  const S = window.gZenTabSnooze;
+  const store = S.store;
+  const ZW = gZenWorkspaces;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const results = [];
+  window.__ztsLog = results;
+  const check = (name, ok, detail = "") => {
+    const line = `${ok ? "PASS" : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`;
+    results.push(line);
+    dump(`ZTS ${line}\n`);
+  };
+  const allTabs = () => [...document.querySelectorAll(".tabbrowser-tab")];
+  const toastButton = id => document.getElementById(id);
+  const fire = el => el.dispatchEvent(new CustomEvent("command", { bubbles: true }));
+  const open = async (url, opts = {}) => {
+    const tab = gBrowser.addTrustedTab(url, { inBackground: false, ...opts });
+    gBrowser.selectedTab = tab;
+    await sleep(1200);
+    return tab;
+  };
+  const byUrl = part => store.entries.find(e => e.url.includes(part));
+  const tabByUrl = part =>
+    allTabs().find(
+      t =>
+        (t.linkedBrowser?.currentURI?.spec || "").includes(part) || (t.label || "").includes(part)
+    );
+
+  // Clean slate.
+  await store.remove(store.entries.map(e => e.id));
+  let spaces = ZW.getWorkspaces();
+  if (spaces.length < 2) {
+    await ZW.createAndSaveWorkspace("Work", "💼");
+    await sleep(1000);
+    spaces = ZW.getWorkspaces();
+  }
+  const [A, B] = spaces;
+  await ZW.changeWorkspace(A);
+  await sleep(600);
+
+  // 1. Snooze one tab with a preset.
+  const t1 = await open("https://example.com/?t1");
+  const preset = S.presets()[0];
+  await S.snoozeTabs([t1], preset.wakeAt);
+  await sleep(600);
+  const e1 = byUrl("?t1");
+  check("snooze stores the tab", !!e1 && e1.wakeAt === preset.wakeAt && e1.workspaceId === A.uuid);
+  check("snooze closes the tab", !t1.isConnected);
+  check("snoozed toast shown", !!toastButton("zen-tab-snooze-toast-undo"));
+  const file = await IOUtils.readJSON(PathUtils.join(PathUtils.profileDir, "zen-tab-snooze.json"));
+  check(
+    "saved to disk",
+    file.entries.some(e => e.id === e1?.id)
+  );
+
+  // 2. Undo from the toast.
+  fire(toastButton("zen-tab-snooze-toast-undo"));
+  await sleep(1200);
+  check(
+    "undo brings it back and selects it",
+    !byUrl("?t1") &&
+      (gBrowser.selectedTab.linkedBrowser.currentURI.spec.includes("?t1") ||
+        gBrowser.selectedTab.label.includes("Example"))
+  );
+
+  // 3. Snooze several tabs at once.
+  const t2 = await open("https://example.org/?t2");
+  const t3 = await open("https://example.net/?t3");
+  gBrowser.selectedTab = t2;
+  gBrowser.addToMultiSelectedTabs(t3);
+  const when = Date.now() + 3 * 3600e3;
+  await S.snoozeTabs(gBrowser.selectedTabs, when);
+  await sleep(600);
+  check(
+    "multi-select snoozes all",
+    byUrl("?t2")?.wakeAt === when &&
+      byUrl("?t3")?.wakeAt === when &&
+      !t2.isConnected &&
+      !t3.isConnected
+  );
+
+  // 3b. Two snoozes of the same tab at once save it only once.
+  const tdup = await open("https://example.org/?t5dup");
+  await Promise.all([
+    S.snoozeTabs([tdup], Date.now() + 3600e3),
+    S.snoozeTabs([tdup], Date.now() + 7200e3),
+  ]);
+  await sleep(600);
+  check(
+    "double snooze saves the tab once",
+    store.entries.filter(e => e.url.includes("?t5dup")).length === 1
+  );
+  await store.remove(store.entries.filter(e => e.url.includes("?t5dup")).map(e => e.id));
+
+  await ZW.changeWorkspace(B);
+  await sleep(600);
+  await store.wake([byUrl("?t2").id], { window, select: true });
+  await sleep(1200);
+  check(
+    "woken tab carries its snooze id",
+    !!SessionStore.getCustomTabValue(gBrowser.selectedTab, store.tabValueKey)
+  );
+  check(
+    "wake now switches to its space and selects",
+    ZW.activeWorkspace === A.uuid &&
+      gBrowser.selectedTab.linkedBrowser.currentURI.spec.includes("?t2")
+  );
+
+  // 5. Timer wake in another space: no switch, toast with a show button.
+  await ZW.changeWorkspace(B);
+  await sleep(600);
+  const t4 = await open("https://example.com/?t4");
+  await S.snoozeTabs([t4], Date.now() + 2500);
+  await ZW.changeWorkspace(A);
+  await sleep(600);
+  const selectedBefore = gBrowser.selectedTab;
+  await sleep(3500);
+  const t4b = tabByUrl("?t4");
+  check("timer wakes the tab", !!t4b && !byUrl("?t4"));
+  check(
+    "timer wake keeps you where you are",
+    ZW.activeWorkspace === A.uuid && gBrowser.selectedTab === selectedBefore
+  );
+  check("woken tab is back in its own space", t4b?.getAttribute("zen-workspace-id") === B.uuid);
+  check("woken tab is marked", t4b?.hasAttribute("zen-tab-snooze-woke"));
+  const show = toastButton("zen-tab-snooze-toast-show");
+  check("woke toast has a show button", !!show);
+  if (show) {
+    fire(show);
+    await sleep(1200);
+    check(
+      "show switches to it",
+      ZW.activeWorkspace === B.uuid &&
+        gBrowser.selectedTab === t4b &&
+        !t4b.hasAttribute("zen-tab-snooze-woke")
+    );
+  }
+  await ZW.changeWorkspace(A);
+  await sleep(600);
+
+  // 6. Reschedule and remove from the store.
+  const e3 = byUrl("?t3");
+  const later = Date.now() + 2 * 86400e3;
+  await store.reschedule([e3.id], later);
+  check("reschedule", byUrl("?t3").wakeAt === later);
+
+  // 6b. Duration in the panel.
+  const td = await open("https://example.com/?dur");
+  S.panel.open({ tabs: [td] }, td, { mode: "duration" });
+  await sleep(500);
+  const sizeDuration = S.panel.panel.getBoundingClientRect();
+  S.panel.setMode("date");
+  await sleep(200);
+  const sizeDate = S.panel.panel.getBoundingClientRect();
+  check(
+    "panel keeps its size between modes",
+    sizeDuration.width === sizeDate.width && sizeDuration.height === sizeDate.height,
+    `${sizeDuration.width}x${sizeDuration.height} vs ${sizeDate.width}x${sizeDate.height}`
+  );
+  S.panel.setMode("duration");
+  S.panel.$(".zts-amount").value = "45";
+  S.panel.unit = "m";
+  const before = Date.now();
+  S.panel.confirm();
+  await sleep(1000);
+  const ed = byUrl("?dur");
+  check(
+    "duration snooze",
+    !!ed && Math.abs(ed.wakeAt - (before + 45 * 60e3)) < 5000,
+    ed && new Date(ed.wakeAt).toTimeString()
+  );
+  await store.remove([ed?.id].filter(Boolean));
+
+  // 7. Library section.
+  customElements.get("zen-library").toggle("snoozed");
+  await sleep(1200);
+  const section = document.querySelector("zen-tab-snooze-library-section");
+  const rows = () => [...(section?.querySelectorAll(".zen-tab-snooze-row") ?? [])];
+  check(
+    "library lists snoozed tabs",
+    rows().length === store.entries.length,
+    `${rows().length} rows / ${store.entries.length}`
+  );
+  section.searchQuery = "example.net";
+  section.requestUpdate();
+  await section.updateComplete;
+  check("library search filters", rows().length === 1);
+  section.searchQuery = "";
+  section.requestUpdate();
+  await section.updateComplete;
+  rows()[0]?.querySelector('[data-l10n-id="zen-tab-snooze-row-remove"]')?.click();
+  await sleep(600);
+  check("remove from library", store.entries.length === rows().length && !byUrl("?t3"));
+  const undoRemove = toastButton("zen-tab-snooze-toast-undo-remove");
+  fire(undoRemove);
+  await sleep(600);
+  check("undo remove", !!byUrl("?t3"));
+  rows()[0]?.click();
+  await sleep(1500);
+  check(
+    "clicking a row wakes it",
+    !byUrl("?t3") && gBrowser.selectedTab.linkedBrowser.currentURI.spec.includes("?t3")
+  );
+  customElements.get("zen-library").animateProgress(0);
+  await sleep(800);
+
+  // 8. Pinned tab and essential.
+  const tp = await open("https://example.com/?pinned");
+  gBrowser.pinTab(tp);
+  await sleep(500);
+  await S.snoozeTabs([tp], Date.now() + 3600e3);
+  await sleep(500);
+  await store.wake([byUrl("?pinned").id], { window });
+  await sleep(1200);
+  const tpb = tabByUrl("?pinned");
+  check(
+    "pinned tab comes back pinned",
+    !!tpb?.pinned && tpb.getAttribute("zen-workspace-id") === A.uuid
+  );
+
+  const te = await open("https://example.org/?essential");
+  gZenPinnedTabManager.addToEssentials(te);
+  await sleep(600);
+  await S.snoozeTabs([te], Date.now() + 3600e3);
+  await sleep(500);
+  check("essential stays where it is", te.isConnected && te.hasAttribute("zen-essential"));
+  check("a copy of the essential is snoozed", byUrl("?essential")?.copy === true);
+  await store.wake([byUrl("?essential").id], { window });
+  await sleep(1200);
+  const copies = allTabs().filter(
+    t =>
+      (t.linkedBrowser?.currentURI?.spec || "").includes("?essential") &&
+      !t.hasAttribute("zen-essential")
+  );
+  check(
+    "the copy comes back as a normal tab",
+    copies.length === 1 &&
+      !copies[0].pinned &&
+      copies[0].getAttribute("zen-workspace-id") === A.uuid
+  );
+
+  // 8b. Indefinitely.
+  const ti = await open("https://example.net/?never");
+  await S.snoozeTabs([ti], null);
+  await sleep(500);
+  check("indefinite snooze stored", byUrl("?never")?.wakeAt === null && !ti.isConnected);
+  await store.checkDue();
+  check("indefinite snooze does not wake on its own", !!byUrl("?never"));
+  await store.wake([byUrl("?never").id], { window });
+  await sleep(800);
+
+  // 9. Context menu.
+  const menu = document.getElementById("tabContextMenu");
+  const target = await open("https://example.com/?t9");
+  const shown = new Promise(r => menu.addEventListener("popupshown", r, { once: true }));
+  const rect = target.getBoundingClientRect();
+  const [cx, cy] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+  target.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: cx,
+      clientY: cy,
+      screenX: window.mozInnerScreenX + cx,
+      screenY: window.mozInnerScreenY + cy,
+    })
+  );
+  await Promise.race([shown, sleep(3000)]);
+  const item = document.getElementById("zen-tab-snooze-context");
+  check("context menu entry shown", item && !item.hidden && !!item.label, item?.label);
+  const sub = document.getElementById("zen-tab-snooze-context-popup");
+  const subShown = new Promise(r => sub.addEventListener("popupshown", r, { once: true }));
+  item.openMenu(true);
+  await Promise.race([subShown, sleep(3000)]);
+  check(
+    "context submenu has presets",
+    sub.querySelectorAll("menuitem").length === S.presets().length + 1,
+    [...sub.querySelectorAll("menuitem")]
+      .map(m => `${m.label} ${m.getAttribute("acceltext") ?? ""}`)
+      .join(" / ")
+  );
+  menu.hidePopup();
+  await sleep(400);
+
+  // 10. about:keyboard knows the shortcut.
+  check(
+    "hotkey key element",
+    document.getElementById("zen-tab-snooze-key")?.getAttribute("modifiers") === "alt,shift"
+  );
+  check(
+    "menu bar item for about:keyboard",
+    document.getElementById("zen-tab-snooze-file-item")?.getAttribute("key") ===
+      "zen-tab-snooze-key"
+  );
+
+  // Clean up what the test opened.
+  for (const tab of allTabs().filter(t =>
+    /\?(t\d|pinned|essential|never|dur)/.test(t.linkedBrowser?.currentURI?.spec || "")
+  )) {
+    if (tab.hasAttribute("zen-essential")) {
+      gZenPinnedTabManager.removeEssentials(tab);
+    }
+    gBrowser.removeTab(tab, { skipSessionStore: true });
+  }
+  await store.remove(
+    store.entries.filter(e => /\?(t\d|pinned|essential|never|dur)/.test(e.url)).map(e => e.id)
+  );
+
+  return results;
+})();

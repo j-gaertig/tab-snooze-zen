@@ -1,0 +1,5 @@
+*.svg
+*.ftl
+*.md
+.github/
+package-lock.json

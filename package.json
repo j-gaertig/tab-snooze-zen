@@ -1,0 +1,19 @@
+{
+  "name": "zen-tab-snooze",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lint and format tools for Zen Tab Snooze. Nothing here is needed to use the mod.",
+  "license": "MIT",
+  "scripts": {
+    "lint": "eslint . && prettier --check . && shellcheck install.sh tools/*.sh && npm run lint:py",
+    "lint:py": "uvx ruff@0.17.6 check tools && uvx ruff@0.17.6 format --check tools",
+    "format": "prettier --write . && uvx ruff@0.17.6 format tools"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "prettier": "3.10.1",
+    "shellcheck": "4.1.0"
+  }
+}
