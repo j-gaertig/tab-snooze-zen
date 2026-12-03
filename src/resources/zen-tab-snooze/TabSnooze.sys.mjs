@@ -98,7 +98,19 @@ class TabSnoozeStore {
     this.#loaded ??= (async () => {
       try {
         const data = await IOUtils.readJSON(this.#path);
-        const valid = entry => entry?.id && entry.state && "wakeAt" in entry;
+        const valid = entry =>
+          entry &&
+          typeof entry === "object" &&
+          typeof entry.id === "string" &&
+          entry.id.length > 0 &&
+          typeof entry.url === "string" &&
+          (entry.title === undefined || typeof entry.title === "string") &&
+          (entry.icon === undefined || typeof entry.icon === "string") &&
+          entry.state &&
+          typeof entry.state === "object" &&
+          !Array.isArray(entry.state) &&
+          (entry.wakeAt === null ||
+            (typeof entry.wakeAt === "number" && Number.isFinite(entry.wakeAt)));
         this.entries = (Array.isArray(data?.entries) ? data.entries : [])
           .filter(valid)
           .sort(byWakeAt);

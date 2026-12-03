@@ -282,6 +282,88 @@ function hostOf(url) {
   }
 }
 
+const SAFE_DATA_ICON =
+  /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon|bmp|avif);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_CHROME_ICON = /^chrome:\/\/(?:browser|global|branding|mozapps)\/[^\s"'<>]+$/;
+
+function urlScheme(url) {
+  if (typeof url !== "string") {
+    return "";
+  }
+  try {
+    return Services.io.newURI(url).scheme;
+  } catch {
+    return "";
+  }
+}
+
+function isHttpUrl(url) {
+  const scheme = urlScheme(url);
+  return scheme === "http" || scheme === "https";
+}
+
+function isSafeIcon(url) {
+  if (typeof url !== "string" || !url || url.length >= 100_000) {
+    return false;
+  }
+  if (SAFE_DATA_ICON.test(url)) {
+    return true;
+  }
+  if (SAFE_CHROME_ICON.test(url) && !url.includes("..")) {
+    return true;
+  }
+  return url.startsWith("page-icon:") && isHttpUrl(url.slice("page-icon:".length));
+}
+
+function safeIconUrl(icon, pageUrl) {
+  if (isSafeIcon(icon)) {
+    return icon;
+  }
+  return isHttpUrl(pageUrl) ? `page-icon:${pageUrl}` : `${ZEN_ICONS}selectable/globe.svg`;
+}
+
+const SAFE_ABOUT_PAGES = new Set([
+  "about:addons",
+  "about:config",
+  "about:downloads",
+  "about:home",
+  "about:keyboard",
+  "about:newtab",
+  "about:preferences",
+  "about:profiles",
+  "about:protections",
+  "about:settings",
+  "about:support",
+]);
+
+function fallbackHistoryEntry(url, title, userContextId = 0) {
+  if (typeof url !== "string") {
+    return null;
+  }
+  let uri;
+  try {
+    uri = Services.io.newURI(url);
+  } catch {
+    return null;
+  }
+  if (uri.scheme === "http" || uri.scheme === "https") {
+    const principal = Services.scriptSecurityManager.createNullPrincipal({ userContextId });
+    return {
+      url,
+      title,
+      triggeringPrincipal_base64: E10SUtils.serializePrincipal(principal),
+    };
+  }
+  if (uri.scheme === "about" && SAFE_ABOUT_PAGES.has(uri.spec.split(/[?#]/, 1)[0].toLowerCase())) {
+    return {
+      url,
+      title,
+      triggeringPrincipal_base64: E10SUtils.SERIALIZED_SYSTEMPRINCIPAL,
+    };
+  }
+  return null;
+}
+
 /** Zen's spaces (workspaces), or none if this Zen has no such thing. */
 function spaces() {
   try {
@@ -363,10 +445,11 @@ function entryFromTab(tab, wakeAt) {
   const url = tabUrl(tab, state);
   if (!state.entries?.length && url) {
     // Nothing recorded yet (a tab that has only just opened): keep at least the page.
-    state.entries = [
-      { url, title: tab.label, triggeringPrincipal_base64: E10SUtils.SERIALIZED_SYSTEMPRINCIPAL },
-    ];
-    state.index = 1;
+    const fallback = fallbackHistoryEntry(url, tab.label, state.userContextId || 0);
+    if (fallback) {
+      state.entries = [fallback];
+      state.index = 1;
+    }
   }
   const image = tab.getAttribute("image") || state.image || "";
   const activeSpace = window.gZenWorkspaces?.activeWorkspace || "";
@@ -374,7 +457,7 @@ function entryFromTab(tab, wakeAt) {
     id: Services.uuid.generateUUID().toString().slice(1, -1),
     url,
     title: tab.zenStaticLabel || tab.label || url,
-    icon: image.length < 100_000 ? image : "",
+    icon: isSafeIcon(image) ? image : "",
     workspaceId: copy ? activeSpace : tab.getAttribute("zen-workspace-id") || activeSpace,
     copy,
     pinned: !copy && !!tab.pinned,
@@ -490,23 +573,20 @@ function restoreEntry(entry, index) {
   if (!tabGroup) {
     delete state.groupId;
   }
+  const userContextId = state.userContextId || 0;
   state.hidden = false;
   if (!state.entries?.length && entry.url) {
-    state.entries = [
-      {
-        url: entry.url,
-        title: entry.title,
-        triggeringPrincipal_base64: E10SUtils.SERIALIZED_SYSTEMPRINCIPAL,
-      },
-    ];
-    state.index = 1;
+    const fallback = fallbackHistoryEntry(entry.url, entry.title, userContextId);
+    if (fallback) {
+      state.entries = [fallback];
+      state.index = 1;
+    }
   }
   // Snoozes from before essentials were copied may still carry the flag.
   if (state.zenEssential) {
     state.zenEssential = false;
     state.pinned = false;
   }
-  const userContextId = state.userContextId || 0;
   // No zenWorkspaceId here: Zen would switch to that space. The tab is moved
   // into its space quietly instead. For the same reason Zen mustn't pick a
   // space from the tab's container while it is added.
@@ -1241,7 +1321,7 @@ function setupMenubar() {
         class: "menuitem-iconic",
         label: entry.title || entry.url,
         acceltext: hintText(entry.wakeAt),
-        image: entry.icon || `page-icon:${entry.url}`,
+        image: safeIconUrl(entry.icon, entry.url),
       });
       item.addEventListener("command", () => TabSnooze.wake([entry.id], { window, select: true }));
       popup.append(item);
@@ -1460,17 +1540,24 @@ async function setupLibrarySection() {
     // Context menu
 
     #buildMenu() {
-      const menu = window.MozXULElement.parseXULToFragment(`
-        <menupopup class="zen-tab-snooze-row-menu">
-          <menuitem data-action="wake" data-l10n-id="zen-tab-snooze-row-menu-wake"/>
-          <menuitem data-action="background" data-l10n-id="zen-tab-snooze-row-menu-wake-background"/>
-          <menuitem data-action="reschedule" data-l10n-id="zen-tab-snooze-row-menu-reschedule"/>
-          <menuseparator/>
-          <menuitem data-action="copy" data-l10n-id="zen-tab-snooze-row-menu-copy"/>
-          <menuseparator/>
-          <menuitem data-action="remove" data-l10n-id="zen-tab-snooze-row-menu-remove"/>
-        </menupopup>
-      `).firstElementChild;
+      const menu = el("menupopup", { class: "zen-tab-snooze-row-menu" }, [
+        el("menuitem", { "data-action": "wake", "data-l10n-id": "zen-tab-snooze-row-menu-wake" }),
+        el("menuitem", {
+          "data-action": "background",
+          "data-l10n-id": "zen-tab-snooze-row-menu-wake-background",
+        }),
+        el("menuitem", {
+          "data-action": "reschedule",
+          "data-l10n-id": "zen-tab-snooze-row-menu-reschedule",
+        }),
+        el("menuseparator"),
+        el("menuitem", { "data-action": "copy", "data-l10n-id": "zen-tab-snooze-row-menu-copy" }),
+        el("menuseparator"),
+        el("menuitem", {
+          "data-action": "remove",
+          "data-l10n-id": "zen-tab-snooze-row-menu-remove",
+        }),
+      ]);
       menu.addEventListener("command", event => {
         const entry = this.#menuEntry;
         const row = this.#menuRow;
@@ -1571,7 +1658,7 @@ async function setupLibrarySection() {
           <div class="zen-tab-snooze-row-icon">
             <img
               class="zen-library-row-icon"
-              src=${entry.icon || `page-icon:${entry.url}`}
+              src=${safeIconUrl(entry.icon, entry.url)}
               decoding="async"
               alt=""
               @error=${event => {

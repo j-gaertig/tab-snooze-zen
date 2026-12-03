@@ -297,6 +297,136 @@ return (async () => {
       "zen-tab-snooze-key"
   );
 
+  // 11. Untrusted title and icon URLs are escaped / sanitized in chrome DOM.
+  delete window.__ztsXss;
+  const xssTitle = '<img src=x onerror="window.__ztsXss=1">';
+  const xssId = "zts-test-xss-1";
+  const jsUrlId = "zts-test-xss-2";
+  await store.add([
+    {
+      id: xssId,
+      url: "https://example.com/?xss",
+      title: xssTitle,
+      icon: "https://evil.example/tracker.png",
+      workspaceId: A.uuid,
+      copy: false,
+      pinned: false,
+      snoozedAt: Date.now(),
+      wakeAt: Date.now() + 3600e3,
+      state: { entries: [] },
+    },
+    {
+      id: jsUrlId,
+      url: "javascript:window.__ztsXss=2",
+      title: "js url",
+      icon: 'data:image/svg+xml,<svg onload="window.__ztsXss=3">',
+      workspaceId: A.uuid,
+      copy: false,
+      pinned: false,
+      snoozedAt: Date.now(),
+      wakeAt: Date.now() + 7200e3,
+      state: { entries: [] },
+    },
+  ]);
+  customElements.get("zen-library").toggle("snoozed");
+  await sleep(1000);
+  const secXss = document.querySelector("zen-tab-snooze-library-section");
+  const xssRows = [...(secXss?.querySelectorAll(".zen-tab-snooze-row") ?? [])];
+  const xssRow = xssRows.find(
+    r => r.querySelector(".zen-library-row-title")?.textContent === xssTitle
+  );
+  const jsRow = xssRows.find(
+    r => r.querySelector(".zen-library-row-title")?.textContent === "js url"
+  );
+  check(
+    "malicious title renders as plain text without XSS",
+    !!xssRow &&
+      xssRow.querySelector(".zen-library-row-title").children.length === 0 &&
+      !window.__ztsXss
+  );
+  check(
+    "remote http icon is rejected and falls back to page-icon",
+    xssRow?.querySelector(".zen-library-row-icon")?.getAttribute("src") ===
+      "page-icon:https://example.com/?xss",
+    xssRow?.querySelector(".zen-library-row-icon")?.getAttribute("src")
+  );
+  check(
+    "svg data icon and javascript url fall back to globe icon",
+    jsRow?.querySelector(".zen-library-row-icon")?.getAttribute("src") ===
+      "chrome://browser/skin/zen-icons/selectable/globe.svg",
+    jsRow?.querySelector(".zen-library-row-icon")?.getAttribute("src")
+  );
+  customElements.get("zen-library").animateProgress(0);
+  await sleep(600);
+  await store.remove([xssId, jsUrlId]);
+
+  // 12. Fallback history entries use NullPrincipal for http(s) and allowlist about: pages.
+  const fbIds = ["zts-test-fb-crash", "zts-test-fb-prefs", "zts-test-fb-http"];
+  await store.add([
+    {
+      id: fbIds[0],
+      url: "about:crashparent",
+      title: "crash",
+      icon: "",
+      workspaceId: A.uuid,
+      copy: false,
+      pinned: false,
+      snoozedAt: Date.now(),
+      wakeAt: Date.now() + 3600e3,
+      state: { entries: [] },
+    },
+    {
+      id: fbIds[1],
+      url: "about:preferences#general",
+      title: "prefs",
+      icon: "",
+      workspaceId: A.uuid,
+      copy: false,
+      pinned: false,
+      snoozedAt: Date.now(),
+      wakeAt: Date.now() + 3600e3,
+      state: { entries: [] },
+    },
+    {
+      id: fbIds[2],
+      url: "https://example.com/?fallback",
+      title: "http",
+      icon: "",
+      workspaceId: A.uuid,
+      copy: false,
+      pinned: false,
+      snoozedAt: Date.now(),
+      wakeAt: Date.now() + 3600e3,
+      state: { entries: [] },
+    },
+  ]);
+  await store.wake(fbIds, { window });
+  await sleep(800);
+  const fbEntries = id => {
+    const tab = allTabs().find(t => SessionStore.getCustomTabValue(t, store.tabValueKey) === id);
+    const st = tab ? JSON.parse(SessionStore.getTabState(tab)) : null;
+    if (tab) {
+      gBrowser.removeTab(tab, { skipSessionStore: true });
+    }
+    return st?.entries ?? [];
+  };
+  const crashFb = fbEntries(fbIds[0]);
+  const prefsFb = fbEntries(fbIds[1]);
+  const httpFb = fbEntries(fbIds[2]);
+  check(
+    "unlisted about: URL is not given a fallback entry",
+    !crashFb.some(e => (e.url || "").includes("crashparent"))
+  );
+  check(
+    "allowlisted about: URL gets a fallback entry",
+    prefsFb.some(e => e.url === "about:preferences#general")
+  );
+  check(
+    "http(s) fallback entry uses a non-system principal",
+    !!httpFb[0]?.triggeringPrincipal_base64 &&
+      httpFb[0].triggeringPrincipal_base64 !== E10SUtils.SERIALIZED_SYSTEMPRINCIPAL
+  );
+
   // Clean up what the test opened.
   for (const tab of allTabs().filter(t =>
     /\?(t\d|pinned|essential|never|dur)/.test(t.linkedBrowser?.currentURI?.spec || "")

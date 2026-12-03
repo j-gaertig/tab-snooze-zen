@@ -1,37 +1,135 @@
 #!/usr/bin/env bash
-# Installs Zen Tab Snooze into a Zen profile that has fx-autoconfig set up.
+# Installs Zen Tab Snooze from a local checkout or extracted release archive
+# into a Zen profile that has fx-autoconfig set up.
 #
 #   ./install.sh                     install into Zen's default profile
 #   ./install.sh --profile <dir>     install into a specific profile folder
 #   ./install.sh --uninstall         remove it again (snoozed tabs file is kept)
+#   ./install.sh --no-verify         skip SHA256SUMS verification (development only)
 #
-# Without a checkout next to it (e.g. piped from curl) it downloads the
-# files from GitHub first:
-#   curl -fsSL https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/install.sh | bash
-#
-# Quit Zen first; the new script is picked up on the next start.
+# Inspect src/ and install.sh before running. Quit Zen first; the new script is
+# picked up on the next start.
 set -euo pipefail
 
-repo="${ZTS_REPO:-j-gaertig/tab-snooze-zen}"
-branch="${ZTS_BRANCH:-main}"
-# Piped from curl there is no script file, so fall back to the current folder.
-if ! here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"; then
-  here="$(pwd)"
+script="${BASH_SOURCE[0]:-}"
+if [[ -z "$script" || ! -f "$script" || -L "$script" ]]; then
+  echo "Run install.sh from a local checkout or extracted release archive (do not pipe it to bash)." >&2
+  exit 1
 fi
+here="$(cd -P -- "$(dirname -- "$script")" && pwd -P)"
+
+readonly FILES=(
+  "JS/zen-tab-snooze.uc.mjs"
+  "resources/zen-tab-snooze/TabSnooze.sys.mjs"
+  "resources/zen-tab-snooze/calendar.svg"
+  "resources/zen-tab-snooze/locales/de/zen-tab-snooze.ftl"
+  "resources/zen-tab-snooze/locales/en-US/zen-tab-snooze.ftl"
+  "resources/zen-tab-snooze/snooze-sprite.svg"
+  "resources/zen-tab-snooze/zen-tab-snooze.css"
+)
+
 profile=""
 uninstall=0
+verify=1
 quiet=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [options]
+
+Options:
+  --profile <dir>   Install into a specific Zen profile folder
+  --uninstall       Remove Zen Tab Snooze (keeps zen-tab-snooze.json)
+  --no-verify       Skip SHA256SUMS verification (for local development)
+  --quiet           Suppress informational output
+  -h, --help        Show this help
+EOF
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --profile) profile="$2"; shift 2 ;;
+    --profile)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "--profile requires a directory path" >&2
+        exit 2
+      fi
+      profile="$2"
+      shift 2
+      ;;
     --uninstall) uninstall=1; shift ;;
+    --no-verify) verify=0; shift ;;
     --quiet) quiet=1; shift ;;
+    -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 say() { [[ $quiet == 1 ]] || echo "$@"; }
+
+refuse_symlink() {
+  if [[ -L "$1" ]]; then
+    echo "Refusing to follow symlink: $1" >&2
+    exit 1
+  fi
+}
+
+check_no_symlinks_under() {
+  local base="$1"
+  local rel="$2"
+  local cur="$base"
+  local part
+  local -a parts
+  IFS='/' read -ra parts <<< "$rel"
+  for part in "${parts[@]}"; do
+    [[ -z "$part" ]] && continue
+    cur="$cur/$part"
+    refuse_symlink "$cur"
+  done
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -- "$1" | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -- "$1" | awk '{ print $1 }'
+  else
+    echo "Neither sha256sum nor shasum found; cannot verify checksums." >&2
+    exit 1
+  fi
+}
+
+verify_checksums() {
+  local sums="$here/SHA256SUMS"
+  if [[ -L "$sums" || ! -f "$sums" ]]; then
+    echo "Missing or invalid checksum file: $sums" >&2
+    exit 1
+  fi
+  local rel expected actual
+  for rel in "${FILES[@]}"; do
+    expected="$(awk -v target="src/$rel" '
+      {
+        hash = substr($0, 1, 64)
+        sep = substr($0, 65, 2)
+        file = substr($0, 67)
+        if (length(hash) == 64 && hash ~ /^[0-9a-fA-F]+$/ && sep == "  " && file == target) {
+          print tolower(hash)
+          count++
+        }
+      }
+      END { if (count != 1) exit 1 }
+    ' "$sums")" || {
+      echo "Checksum entry missing or duplicated for src/$rel in SHA256SUMS" >&2
+      exit 1
+    }
+    actual="$(sha256_of "$here/src/$rel")"
+    if [[ "$actual" != "$expected" ]]; then
+      echo "Checksum mismatch for src/$rel" >&2
+      echo "  expected: $expected" >&2
+      echo "  actual:   $actual" >&2
+      exit 1
+    fi
+  done
+}
 
 find_zen_root() {
   for dir in "$HOME/.config/zen" "$HOME/.zen" "$HOME/.var/app/app.zen_browser.zen/.zen" \
@@ -77,17 +175,30 @@ if [[ -z "$profile" ]]; then
   fi
 fi
 
+refuse_symlink "$profile"
 [[ -d "$profile" ]] || { echo "Profile folder not found: $profile" >&2; exit 1; }
 chrome="$profile/chrome"
+refuse_symlink "$chrome"
 
 clear_startup_cache() {
-  local name; name="$(basename "$profile")"
-  rm -rf "$profile/startupCache" "$HOME/.cache/zen/$name/startupCache" 2>/dev/null || true
+  local name dir
+  name="$(basename -- "$profile")"
+  for dir in "$profile/startupCache" "$HOME/.cache/zen/$name/startupCache"; do
+    if [[ -d "$dir" && ! -L "$dir" ]]; then
+      rm -rf -- "$dir" 2>/dev/null || true
+    fi
+  done
 }
 
 if [[ $uninstall == 1 ]]; then
-  rm -f "$chrome/JS/zen-tab-snooze.uc.mjs"
-  rm -rf "$chrome/resources/zen-tab-snooze"
+  refuse_symlink "$chrome/JS"
+  refuse_symlink "$chrome/resources"
+  refuse_symlink "$chrome/JS/zen-tab-snooze.uc.mjs"
+  refuse_symlink "$chrome/resources/zen-tab-snooze"
+  rm -f -- "$chrome/JS/zen-tab-snooze.uc.mjs"
+  if [[ -d "$chrome/resources/zen-tab-snooze" ]]; then
+    rm -rf -- "$chrome/resources/zen-tab-snooze"
+  fi
   clear_startup_cache
   say "Removed Zen Tab Snooze from $profile"
   say "Your snoozed tabs are still in $profile/zen-tab-snooze.json."
@@ -103,18 +214,41 @@ EOF
   exit 1
 fi
 
-if [[ ! -f "$here/src/JS/zen-tab-snooze.uc.mjs" ]]; then
-  say "Downloading Zen Tab Snooze from github.com/$repo"
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL "https://github.com/$repo/archive/refs/heads/$branch.tar.gz" | tar -xz -C "$tmp" --strip-components=1
-  here="$tmp"
+refuse_symlink "$here/src"
+for rel in "${FILES[@]}"; do
+  check_no_symlinks_under "$here/src" "$rel"
+  if [[ ! -f "$here/src/$rel" ]]; then
+    echo "Missing source file: $here/src/$rel" >&2
+    exit 1
+  fi
+done
+
+if [[ $verify == 1 ]]; then
+  verify_checksums
 fi
 
-mkdir -p "$chrome/JS" "$chrome/resources"
-cp "$here/src/JS/zen-tab-snooze.uc.mjs" "$chrome/JS/"
-rm -rf "$chrome/resources/zen-tab-snooze"
-cp -R "$here/src/resources/zen-tab-snooze" "$chrome/resources/"
+refuse_symlink "$chrome/JS"
+refuse_symlink "$chrome/resources"
+refuse_symlink "$chrome/resources/zen-tab-snooze"
+for rel in "${FILES[@]}"; do
+  check_no_symlinks_under "$chrome" "$rel"
+done
+
+install -d -m 0755 -- "$chrome/JS" "$chrome/resources"
+if [[ -e "$chrome/resources/zen-tab-snooze" ]]; then
+  [[ -d "$chrome/resources/zen-tab-snooze" ]] || {
+    echo "Expected directory at $chrome/resources/zen-tab-snooze" >&2
+    exit 1
+  }
+  rm -rf -- "$chrome/resources/zen-tab-snooze"
+fi
+
+for rel in "${FILES[@]}"; do
+  dest="$chrome/$rel"
+  install -d -m 0755 -- "$(dirname -- "$dest")"
+  install -m 0644 -- "$here/src/$rel" "$dest"
+done
+
 clear_startup_cache
 
 say "Installed Zen Tab Snooze into $profile"

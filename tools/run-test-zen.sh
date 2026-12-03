@@ -28,5 +28,5 @@ user_pref("app.update.enabled", false);
 EOF
 fi
 
-"$here/install.sh" --profile "$profile" --quiet
+"$here/install.sh" --profile "$profile" --no-verify --quiet
 MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 exec zen-browser $headless -profile "$profile" -no-remote --marionette --window-size 1400,900

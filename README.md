@@ -29,24 +29,34 @@ Right-click a tab and choose **Snooze Tab**, or press Alt+Shift+S. The tab close
 > [!NOTE]
 > Built for Zen 1.24 and should work with newer versions. Needs [fx-autoconfig](https://github.com/MrOtherGuy/fx-autoconfig) (or [Sine](https://github.com/CosmoCreeper/Sine), which ships it) in your Zen profile.
 
+> [!IMPORTANT]
+> Unlike WebExtensions, `fx-autoconfig` scripts run in Zen's privileged browser chrome context without a sandbox. Inspect the files in `src/` and `install.sh` before installing or updating, and pin to a release tag or commit SHA.
+
 ## Installation
 
-Quit Zen and run:
+Download a release archive from [Releases](https://github.com/j-gaertig/tab-snooze-zen/releases) or clone a pinned release tag (replace `<tag>` with a tag from Releases):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/install.sh | bash
+git clone --branch <tag> --depth 1 https://github.com/j-gaertig/tab-snooze-zen.git
+cd tab-snooze-zen
 ```
 
-Then start Zen. The shortcut can be changed in `about:keyboard`.
-
-Options go after `bash -s --`, for example a specific profile folder or removing it again:
+Inspect `src/` and `install.sh`, quit Zen, and run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/install.sh | bash -s -- --profile <dir>
-curl -fsSL https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/install.sh | bash -s -- --uninstall
+./install.sh
 ```
 
-From a clone, `./install.sh` works the same.
+`install.sh` checks every file in `src/` against `SHA256SUMS` to catch corrupted or incomplete files, refuses symlinks, and installs files with `0644` permissions. Because `SHA256SUMS` lives in the same repository, compare it against the checksums published in the release notes (or verify a signed tag) if you want independent verification. Then start Zen. The shortcut can be changed in `about:keyboard`.
+
+Options for a specific profile folder or removing it again:
+
+```bash
+./install.sh --profile <dir>
+./install.sh --uninstall
+```
+
+You can also install manually without running the script: copy `src/JS/zen-tab-snooze.uc.mjs` into `<profile>/chrome/JS/`, copy `src/resources/zen-tab-snooze/` into `<profile>/chrome/resources/`, and delete `<profile>/startupCache`.
 
 ## Settings
 
