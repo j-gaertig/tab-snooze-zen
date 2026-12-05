@@ -29,7 +29,7 @@ const CHANGED_TOPIC = "zen-tab-snooze-changed";
 const SAFETY_CHECK_MS = 60 * 1000;
 const L10N_SOURCE = "zen-tab-snooze";
 const L10N_LOCALES = ["en-US", "de"];
-const RESOURCE_URL = "chrome://userchrome/content/zen-tab-snooze/";
+const RESOURCE_URL = new URL("./", import.meta.url).href;
 
 // Snoozed "indefinitely" means wakeAt is null: those only come back by hand.
 const byWakeAt = (a, b) =>

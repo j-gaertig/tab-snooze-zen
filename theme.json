@@ -1,0 +1,17 @@
+{
+  "id": "zen-tab-snooze",
+  "name": "Zen Tab Snooze",
+  "description": "Snooze tabs in Zen Browser. Hide a tab for a while and get it back later, right where it was.",
+  "homepage": "https://github.com/j-gaertig/tab-snooze-zen",
+  "readme": "https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/README.md",
+  "image": "https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/assets/screenshot.png",
+  "author": "j-gaertig",
+  "version": "0.1.0",
+  "tags": ["tabs", "snooze", "productivity"],
+  "createdAt": "2026-12-03",
+  "scripts": {
+    "src/JS/zen-tab-snooze.uc.mjs": {
+      "include": ["chrome://browser/content/browser.xhtml"]
+    }
+  }
+}

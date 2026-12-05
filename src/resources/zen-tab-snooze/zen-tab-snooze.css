@@ -3,7 +3,7 @@
 /* --- Library ------------------------------------------------------------ */
 
 [data-section="snoozed"] :is(.zen-library-tab-icon-image, .empty-state-icon-image) {
-  background-image: url("chrome://userchrome/content/zen-tab-snooze/snooze-sprite.svg");
+  background-image: url("snooze-sprite.svg");
 }
 
 .zen-tab-snooze-row-icon {

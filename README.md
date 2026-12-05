@@ -34,6 +34,12 @@ Right-click a tab and choose **Snooze Tab**, or press Alt+Shift+S. The tab close
 
 ## Installation
 
+### With Sine
+
+In Sine's settings, turn on **Enable installing JS from unofficial sources**, then install from the repository URL (`j-gaertig/tab-snooze-zen`, or a pinned `j-gaertig/tab-snooze-zen/tree/<tag>`) and restart Zen. Sine reads [`theme.json`](theme.json) and loads the script straight from its copy of the repository, so `install.sh` is not needed.
+
+### With fx-autoconfig
+
 Download a release archive from [Releases](https://github.com/j-gaertig/tab-snooze-zen/releases) or clone a pinned release tag (replace `<tag>` with a tag from Releases):
 
 ```bash

@@ -28,7 +28,9 @@
  */
 
 const { TabSnooze } = ChromeUtils.importESModule(
-  "chrome://userchrome/content/zen-tab-snooze/TabSnooze.sys.mjs"
+  import.meta.url.startsWith("chrome://sine/")
+    ? new URL("../resources/zen-tab-snooze/TabSnooze.sys.mjs", import.meta.url).href
+    : "chrome://userchrome/content/zen-tab-snooze/TabSnooze.sys.mjs"
 );
 
 const lazy = {};
