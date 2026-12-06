@@ -6,7 +6,7 @@
   "readme": "https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/README.md",
   "image": "https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/assets/screenshot.png",
   "author": "j-gaertig",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "tags": ["tabs", "snooze", "productivity"],
   "createdAt": "2026-12-03",
   "scripts": {

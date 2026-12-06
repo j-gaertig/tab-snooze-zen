@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name           Zen Tab Snooze
 // @description    Snooze a tab: it closes now and comes back on its own later, in the same space. Snoozed tabs are listed in the Library.
-// @version        0.1.0
+// @version        0.1.1
 // @include        main
 // ==/UserScript==
 
@@ -89,6 +89,7 @@ function l10nArgs(args) {
 const locale = Services.locale.appLocaleAsBCP47;
 const fmt = {
   time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }),
+  hour: new Intl.DateTimeFormat(locale, { hour: "numeric" }),
   weekday: new Intl.DateTimeFormat(locale, { weekday: "long" }),
   weekdayShort: new Intl.DateTimeFormat(locale, { weekday: "short" }),
   date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }),
@@ -100,6 +101,10 @@ const fmt = {
 };
 
 const capitalize = text => text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
+const pad2 = n => String(n).padStart(2, "0");
+
+/** Whether an event is on the picker button inside an <input type="time">. */
+const isTimePickerButton = event => !!event.originalTarget?.closest?.(".datetime-picker-button");
 
 function startOfDay(ts) {
   const d = new Date(ts);
@@ -810,6 +815,7 @@ function openSnoozeMenu(target, anchor) {
 const customPanel = {
   panel: null,
   calendar: null,
+  clock: null,
   // What the panel acts on: { tabs } to snooze or { entryIds } to reschedule.
   target: null,
   mode: "date",
@@ -972,7 +978,86 @@ const customPanel = {
       ]
     );
 
-    panel.append(body, calendar);
+    // Our own time picker, so it looks like the calendar instead of the
+    // system-styled one that comes with <input type="time">.
+    const hourList = el("html:div", { class: "zts-clock-col", "data-part": "hours" });
+    const minuteList = el("html:div", { class: "zts-clock-col", "data-part": "minutes" });
+    const clockItem = (value, text, onclick) =>
+      el("html:button", {
+        class: "zts-cal-day zts-clock-item",
+        "data-value": value,
+        text,
+        onclick,
+      });
+    const hour12 = fmt.time.resolvedOptions().hour12;
+    for (let h = 0; h < 24; h++) {
+      const text = hour12 ? fmt.hour.format(new Date(2000, 0, 1, h)) : pad2(h);
+      hourList.append(clockItem(h, text, () => this.setTime(h, null)));
+    }
+    for (let m = 0; m < 60; m += 5) {
+      minuteList.append(
+        clockItem(m, pad2(m), () => {
+          this.setTime(null, m);
+          clock.hidePopup();
+          this.$(".zts-time").focus();
+        })
+      );
+    }
+    const clock = el(
+      "panel",
+      { class: "zts-calendar zts-clock", type: "arrow", orient: "vertical", noautofocus: true },
+      [
+        el("html:div", { class: "zts-cal zts-clock-cols" }, [
+          hourList,
+          el("html:span", { class: "zts-clock-sep", text: ":" }),
+          minuteList,
+        ]),
+      ]
+    );
+    clock.addEventListener("popupshown", () => {
+      for (const item of clock.querySelectorAll(".zts-clock-item[selected]")) {
+        const list = item.parentNode;
+        list.scrollTop = item.offsetTop - (list.clientHeight - item.offsetHeight) / 2;
+      }
+    });
+    clock.addEventListener("popupshowing", () => this.$(".zts-time").toggleAttribute("open", true));
+    clock.addEventListener("popuphidden", () => this.$(".zts-time").removeAttribute("open"));
+
+    panel.append(body, calendar, clock);
+    // A click anywhere else in the panel closes the calendar and the time
+    // picker, and only one of them is ever open.
+    body.addEventListener("mousedown", event => {
+      if (!event.target.closest?.(".zts-date-button")) {
+        calendar.hidePopup();
+      }
+      if (!isTimePickerButton(event)) {
+        clock.hidePopup();
+      }
+    });
+    // Open our time picker where <input type="time"> would open its own.
+    body.addEventListener(
+      "click",
+      event => {
+        if (isTimePickerButton(event)) {
+          event.preventDefault();
+          this.toggleClock();
+        }
+      },
+      true
+    );
+    body.addEventListener(
+      "keydown",
+      event => {
+        if (
+          event.target.classList?.contains("zts-time") &&
+          (event.key === " " || (event.key === "Enter" && isTimePickerButton(event)))
+        ) {
+          event.preventDefault();
+          this.toggleClock();
+        }
+      },
+      true
+    );
     panel.addEventListener("keydown", event => this.onKeyDown(event));
     panel.addEventListener("popupshown", event => {
       if (event.target !== panel) {
@@ -996,6 +1081,7 @@ const customPanel = {
     document.getElementById("mainPopupSet").appendChild(panel);
     this.panel = panel;
     this.calendar = calendar;
+    this.clock = clock;
     return panel;
   },
 
@@ -1035,8 +1121,7 @@ const customPanel = {
     }
     this.selectedDay = startOfDay(start);
     this.view = new Date(start.getFullYear(), start.getMonth(), 1);
-    this.$(".zts-time").value =
-      `${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`;
+    this.$(".zts-time").value = `${pad2(start.getHours())}:${pad2(start.getMinutes())}`;
     this.$(".zts-unit").value = this.unit;
     this.setMode(mode ?? this.mode);
     openNextTo(this.panel, anchor);
@@ -1054,6 +1139,7 @@ const customPanel = {
       fields.toggleAttribute("inactive", fields.dataset.mode !== mode);
     }
     this.calendar.hidePopup();
+    this.clock.hidePopup();
     this.renderDate();
     this.updateSummary();
     if (this.panel.state === "open") {
@@ -1086,7 +1172,35 @@ const customPanel = {
     }
     this.view = new Date(this.selectedDay.getFullYear(), this.selectedDay.getMonth(), 1);
     this.renderCalendar();
+    this.clock.hidePopup();
     this.calendar.openPopup(this.$(".zts-date-button"), { position: "after_start" });
+  },
+
+  toggleClock() {
+    if (this.clock.state === "open" || this.clock.state === "showing") {
+      this.clock.hidePopup();
+      return;
+    }
+    this.renderClock();
+    this.calendar.hidePopup();
+    this.clock.openPopup(this.$(".zts-time"), { position: "after_start" });
+  },
+
+  renderClock() {
+    const [hours, minutes] = (this.$(".zts-time").value || "").split(":").map(Number);
+    for (const item of this.clock.querySelectorAll(".zts-clock-item")) {
+      const value = item.parentNode.dataset.part === "hours" ? hours : minutes;
+      item.toggleAttribute("selected", Number(item.dataset.value) === value);
+    }
+  },
+
+  /** Sets the hours or the minutes of the time field, keeping the other. */
+  setTime(hours, minutes) {
+    const input = this.$(".zts-time");
+    const [h, m] = (input.value || "").split(":").map(Number);
+    input.value = `${pad2(hours ?? h ?? 0)}:${pad2(minutes ?? (Number.isFinite(m) ? m : 0))}`;
+    this.renderClock();
+    this.updateSummary();
   },
 
   moveMonth(delta) {
@@ -1185,6 +1299,9 @@ const customPanel = {
   },
 
   onKeyDown(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
     if (
       event.target.classList?.contains("zts-amount") &&
       (event.key === "ArrowUp" || event.key === "ArrowDown")
@@ -1198,7 +1315,8 @@ const customPanel = {
       event.key === "Enter" &&
       tag !== "button" &&
       tag !== "menulist" &&
-      !this.calendar.contains(event.target)
+      !this.calendar.contains(event.target) &&
+      !this.clock.contains(event.target)
     ) {
       event.preventDefault();
       this.confirm();

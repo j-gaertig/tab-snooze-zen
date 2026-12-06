@@ -480,6 +480,36 @@ menulist.zts-unit {
   }
 }
 
+/* --- Time picker ---------------------------------------------------------- */
+
+.zts-clock-cols {
+  width: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.zts-clock-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 64px;
+  height: 236px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  text-align: center;
+}
+
+.zts-clock-item {
+  flex: none;
+}
+
+.zts-clock-sep {
+  font-weight: 600;
+  opacity: 0.45;
+}
+
 .zen-tab-snooze-row:focus-visible {
   outline: 2px solid var(--zen-primary-color);
   outline-offset: -2px;
