@@ -9,6 +9,7 @@
   "version": "0.1.1",
   "tags": ["tabs", "snooze", "productivity"],
   "createdAt": "2026-12-03",
+  "updatedAt": "2026-12-06T08:12:00Z",
   "scripts": {
     "src/JS/zen-tab-snooze.uc.mjs": {
       "include": ["chrome://browser/content/browser.xhtml"]
