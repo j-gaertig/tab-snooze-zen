@@ -56,10 +56,12 @@ zen-tab-snooze-panel-date = Date
 zen-tab-snooze-panel-time = Time
 zen-tab-snooze-panel-duration = Snooze for
 zen-tab-snooze-panel-unit = Unit
+zen-tab-snooze-clock-minutes = Minutes
+zen-tab-snooze-clock-hours = Hours
 zen-tab-snooze-unit-minutes =
-    .label = Minutes
+    .label = { zen-tab-snooze-clock-minutes }
 zen-tab-snooze-unit-hours =
-    .label = Hours
+    .label = { zen-tab-snooze-clock-hours }
 zen-tab-snooze-unit-days =
     .label = Days
 zen-tab-snooze-unit-weeks =
@@ -73,7 +75,9 @@ zen-tab-snooze-panel-confirm = Snooze
 zen-tab-snooze-panel-save = Save
 # $when: e.g. "tomorrow 09:00"
 zen-tab-snooze-panel-summary = Back: { $when }
-zen-tab-snooze-panel-past = That's in the past
+zen-tab-snooze-panel-past = Choose a later time
+zen-tab-snooze-panel-invalid-time = Enter a valid time
+zen-tab-snooze-panel-invalid-duration = Duration must be greater than 0
 
 ## Toasts
 
@@ -87,12 +91,21 @@ zen-tab-snooze-toast-snoozed-indefinitely =
         [1] Tab snoozed
        *[other] { $tabCount } tabs snoozed
     }
+zen-tab-snooze-dismiss-alarm =
+    .title = Dismiss the marker without opening the tab
 zen-tab-snooze-toast-woke =
     { $tabCount ->
         [1] Tab is back
        *[other] { $tabCount } tabs are back
     }
 zen-tab-snooze-toast-failed = Couldn't snooze, the tab stays open
+zen-tab-snooze-toast-save-failed = Couldn't save changes
+zen-tab-snooze-toast-load-failed = Couldn't load snoozed tabs
+zen-tab-snooze-toast-wake-failed = Couldn't restore all tabs
+zen-tab-snooze-toast-undo =
+    .label = Undo
+zen-tab-snooze-toast-show =
+    .label = Show
 zen-tab-snooze-toast-removed = Snooze removed
 zen-tab-snooze-notification-title =
     { $tabCount ->
@@ -103,9 +116,8 @@ zen-tab-snooze-notification-title =
 ## Library
 
 zen-tab-snooze-library-title = Snoozed
-zen-tab-snooze-library-tab = Snoozed
 zen-tab-snooze-library-search =
-    .placeholder = Search Tabs…
+    .placeholder = Search…
 zen-tab-snooze-library-filter-title = Filter Snoozed Tabs…
 zen-tab-snooze-library-filter-space = Space
 zen-tab-snooze-library-empty = No snoozed tabs

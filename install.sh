@@ -21,6 +21,7 @@ here="$(cd -P -- "$(dirname -- "$script")" && pwd -P)"
 readonly FILES=(
   "JS/zen-tab-snooze.uc.mjs"
   "resources/zen-tab-snooze/TabSnooze.sys.mjs"
+  "resources/zen-tab-snooze/alarm.svg"
   "resources/zen-tab-snooze/calendar.svg"
   "resources/zen-tab-snooze/locales/de/zen-tab-snooze.ftl"
   "resources/zen-tab-snooze/locales/en-US/zen-tab-snooze.ftl"
@@ -136,6 +137,7 @@ find_zen_root() {
              "$HOME/Library/Application Support/zen"; do
     [[ -f "$dir/profiles.ini" ]] && { echo "$dir"; return; }
   done
+  return 0
 }
 
 # Prints "<IsRelative> <Path>" of the profile Zen starts with: the locked
@@ -190,15 +192,21 @@ clear_startup_cache() {
   done
 }
 
-if [[ $uninstall == 1 ]]; then
-  refuse_symlink "$chrome/JS"
-  refuse_symlink "$chrome/resources"
-  refuse_symlink "$chrome/JS/zen-tab-snooze.uc.mjs"
-  refuse_symlink "$chrome/resources/zen-tab-snooze"
-  rm -f -- "$chrome/JS/zen-tab-snooze.uc.mjs"
-  if [[ -d "$chrome/resources/zen-tab-snooze" ]]; then
-    rm -rf -- "$chrome/resources/zen-tab-snooze"
+for rel in "${FILES[@]}"; do
+  check_no_symlinks_under "$chrome" "$rel"
+  if [[ -e "$chrome/$rel" && ! -f "$chrome/$rel" ]]; then
+    echo "Expected a regular file at $chrome/$rel" >&2
+    exit 1
   fi
+done
+
+if [[ $uninstall == 1 ]]; then
+  for rel in "${FILES[@]}"; do
+    rm -f -- "$chrome/$rel"
+  done
+  # Leave any unrelated files, including local overrides, in place.
+  resources="$chrome/resources/zen-tab-snooze"
+  rmdir -- "$resources/locales/de" "$resources/locales/en-US" "$resources/locales" "$resources" 2>/dev/null || true
   clear_startup_cache
   say "Removed Zen Tab Snooze from $profile"
   say "Your snoozed tabs are still in $profile/zen-tab-snooze.json."
@@ -227,25 +235,9 @@ if [[ $verify == 1 ]]; then
   verify_checksums
 fi
 
-refuse_symlink "$chrome/JS"
-refuse_symlink "$chrome/resources"
-refuse_symlink "$chrome/resources/zen-tab-snooze"
-for rel in "${FILES[@]}"; do
-  check_no_symlinks_under "$chrome" "$rel"
-done
-
-install -d -m 0755 -- "$chrome/JS" "$chrome/resources"
-if [[ -e "$chrome/resources/zen-tab-snooze" ]]; then
-  [[ -d "$chrome/resources/zen-tab-snooze" ]] || {
-    echo "Expected directory at $chrome/resources/zen-tab-snooze" >&2
-    exit 1
-  }
-  rm -rf -- "$chrome/resources/zen-tab-snooze"
-fi
-
 for rel in "${FILES[@]}"; do
   dest="$chrome/$rel"
-  install -d -m 0755 -- "$(dirname -- "$dest")"
+  mkdir -p -- "$(dirname -- "$dest")"
   install -m 0644 -- "$here/src/$rel" "$dest"
 done
 

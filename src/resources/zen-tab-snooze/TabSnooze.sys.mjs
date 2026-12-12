@@ -33,19 +33,38 @@ const RESOURCE_URL = new URL("./", import.meta.url).href;
 
 // Snoozed "indefinitely" means wakeAt is null: those only come back by hand.
 const byWakeAt = (a, b) =>
-  (a.wakeAt ?? Infinity) - (b.wakeAt ?? Infinity) || a.snoozedAt - b.snoozedAt;
+  (a.wakeAt ?? Infinity) - (b.wakeAt ?? Infinity) || (a.snoozedAt ?? 0) - (b.snoozedAt ?? 0);
+
+function validWakeAt(value) {
+  return value === null || (Number.isFinite(value) && Math.abs(value) <= 8.64e15);
+}
+
+function validEntry(entry) {
+  return (
+    typeof entry?.id === "string" &&
+    entry.id.length > 0 &&
+    typeof entry.url === "string" &&
+    (entry.title === undefined || typeof entry.title === "string") &&
+    (entry.icon === undefined || typeof entry.icon === "string") &&
+    entry.state &&
+    typeof entry.state === "object" &&
+    !Array.isArray(entry.state) &&
+    validWakeAt(entry.wakeAt)
+  );
+}
 
 class TabSnoozeStore {
   /** @type {object[]} Sorted by wakeAt, indefinite ones last */
   entries = [];
   #path = PathUtils.join(PathUtils.profileDir, FILE_NAME);
   #loaded = null;
-  #saving = Promise.resolve();
+  #dirty = false;
   #timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
   #safetyTimer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
   #wakers = new Map();
   #queue = Promise.resolve();
   #startupDone = false;
+  #reconciled = false;
   /** @type {{entry: object, wokenAt: number}[]} Woken, not yet in the session file */
   #waking = [];
   /** @type {Map<string, number>} Entry id -> when to try waking it again */
@@ -98,51 +117,53 @@ class TabSnoozeStore {
     this.#loaded ??= (async () => {
       try {
         const data = await IOUtils.readJSON(this.#path);
-        const valid = entry =>
-          entry &&
-          typeof entry === "object" &&
-          typeof entry.id === "string" &&
-          entry.id.length > 0 &&
-          typeof entry.url === "string" &&
-          (entry.title === undefined || typeof entry.title === "string") &&
-          (entry.icon === undefined || typeof entry.icon === "string") &&
-          entry.state &&
-          typeof entry.state === "object" &&
-          !Array.isArray(entry.state) &&
-          (entry.wakeAt === null ||
-            (typeof entry.wakeAt === "number" && Number.isFinite(entry.wakeAt)));
-        this.entries = (Array.isArray(data?.entries) ? data.entries : [])
-          .filter(valid)
-          .sort(byWakeAt);
-        this.#waking = (Array.isArray(data?.waking) ? data.waking : []).filter(item =>
-          valid(item?.entry)
-        );
+        // Never replace an unreadable file or silently discard part of a newer format.
+        if (
+          data?.version > FILE_VERSION ||
+          !Array.isArray(data?.entries) ||
+          !data.entries.every(validEntry) ||
+          (data.waking !== undefined &&
+            (!Array.isArray(data.waking) || !data.waking.every(item => validEntry(item?.entry))))
+        ) {
+          throw new Error(`Invalid or unsupported ${FILE_NAME}`);
+        }
+        this.entries = data.entries.sort(byWakeAt);
+        this.#waking = data.waking ?? [];
       } catch (e) {
         if (e.name !== "NotFoundError") {
-          console.error("Zen Tab Snooze: could not read", this.#path, e);
+          this.#loaded = null;
+          throw e;
         }
       }
-      this.#schedule();
     })();
     return this.#loaded;
   }
 
-  /** Writes the file. Rejects if that fails, so callers can keep tabs open. */
-  #save() {
-    const data = { version: FILE_VERSION, entries: this.entries, waking: this.#waking };
-    const write = this.#saving.then(() =>
-      IOUtils.writeJSON(this.#path, data, { tmpPath: `${this.#path}.tmp` })
-    );
-    this.#saving = write.catch(e => console.error("Zen Tab Snooze: could not save", e));
-    return write;
+  async #save(entries, waking) {
+    const data = { version: FILE_VERSION, entries, waking };
+    await IOUtils.writeJSON(this.#path, data, { tmpPath: `${this.#path}.tmp` });
+    this.#dirty = false;
   }
 
-  /** After every change: keep the order, re-arm the timer, tell the windows, save. */
-  #changed() {
-    this.entries.sort(byWakeAt);
+  /** Publish only committed changes. Already opened tabs cannot be rolled back. */
+  async #commit(entries, { waking = this.#waking, alreadyOpened = false, resetRetries = [] } = {}) {
+    entries.sort(byWakeAt);
+    try {
+      await this.#save(entries, waking);
+    } catch (e) {
+      if (!alreadyOpened) {
+        throw e;
+      }
+      this.#dirty = true;
+      console.error("Zen Tab Snooze: will retry saving restored tabs", e);
+    }
+    this.entries = entries;
+    this.#waking = waking;
+    for (const id of resetRetries) {
+      this.#retryAt.delete(id);
+    }
     this.#schedule();
     Services.obs.notifyObservers(null, CHANGED_TOPIC);
-    return this.#save();
   }
 
   /** @returns {object|null} The snoozed tab with this id */
@@ -151,42 +172,54 @@ class TabSnoozeStore {
   }
 
   /** Saves new snoozes. Throws, and keeps nothing, if they can't be written. */
-  async add(entries) {
-    await this.load();
-    this.entries.push(...entries);
-    try {
-      await this.#changed();
-    } catch (e) {
-      const added = new Set(entries);
-      this.entries = this.entries.filter(entry => !added.has(entry));
-      this.#changed().catch(() => {});
-      throw e;
-    }
+  add(entries) {
+    return this.#enqueue(() => {
+      const ids = new Set(this.entries.map(entry => entry.id));
+      for (const entry of entries) {
+        if (!validEntry(entry) || ids.has(entry.id)) {
+          throw new Error("Invalid or duplicate snooze");
+        }
+        ids.add(entry.id);
+      }
+      return this.#commit([...this.entries, ...entries]);
+    });
   }
 
-  /** @returns {object[]} The entries that were taken out */
-  async remove(ids) {
-    await this.load();
-    const set = new Set(ids);
-    const removed = this.entries.filter(entry => set.has(entry.id));
-    if (removed.length) {
-      this.entries = this.entries.filter(entry => !set.has(entry.id));
-      await this.#changed().catch(() => {});
-    }
-    return removed;
+  /** @returns {Promise<object[]>} The entries that were taken out */
+  remove(ids) {
+    return this.#enqueue(async () => {
+      const set = new Set(ids);
+      const removed = this.entries.filter(entry => set.has(entry.id));
+      if (removed.length) {
+        await this.#commit(
+          this.entries.filter(entry => !set.has(entry.id)),
+          { resetRetries: set }
+        );
+      }
+      return removed;
+    });
   }
 
   /** Gives snoozed tabs a new wake time (null for indefinitely). */
-  async reschedule(ids, wakeAt) {
-    await this.load();
-    const set = new Set(ids);
-    for (const entry of this.entries) {
-      if (set.has(entry.id)) {
-        entry.wakeAt = wakeAt;
-        this.#retryAt.delete(entry.id);
+  reschedule(ids, wakeAt) {
+    return this.#enqueue(async () => {
+      if (!validWakeAt(wakeAt)) {
+        throw new Error("Invalid wake time");
       }
-    }
-    return this.#changed().catch(() => {});
+      const set = new Set(ids);
+      let count = 0;
+      const entries = this.entries.map(entry => {
+        if (!set.has(entry.id)) {
+          return entry;
+        }
+        count++;
+        return { ...entry, wakeAt };
+      });
+      if (count) {
+        await this.#commit(entries, { resetRetries: set });
+      }
+      return count;
+    });
   }
 
   // Waking
@@ -214,7 +247,7 @@ class TabSnoozeStore {
       return;
     }
     this.#startupDone = true;
-    this.#enqueue(() => this.#reconcileWaking()).then(() => this.checkDue());
+    this.checkDue();
   }
 
   async #reconcileWaking() {
@@ -231,10 +264,10 @@ class TabSnoozeStore {
       }
     }
     const lost = this.#waking.filter(item => !restored.has(item.entry.id)).map(item => item.entry);
-    this.#waking = [];
     // Not in the restored session: bring them back once more.
-    this.entries.push(...lost.filter(entry => !this.get(entry.id)));
-    await this.#changed().catch(() => {});
+    await this.#commit([...this.entries, ...lost.filter(entry => !this.get(entry.id))], {
+      waking: [],
+    });
   }
 
   /** The window that brings tabs back: the most recently used normal one. */
@@ -259,13 +292,16 @@ class TabSnoozeStore {
   /** Arms the timer for the next entry that is due. */
   #schedule() {
     this.#timer.cancel();
-    const times = this.entries.map(entry => this.#nextTry(entry)).filter(at => at !== null);
-    if (!times.length) {
+    let next = Infinity;
+    for (const entry of this.entries) {
+      next = Math.min(next, this.#nextTry(entry) ?? Infinity);
+    }
+    if (!Number.isFinite(next)) {
       return;
     }
     // nsITimer takes a 32 bit delay; far away snoozes get re-armed later.
-    const delay = Math.min(Math.max(Math.min(...times) - Date.now(), 0), 2 ** 31 - 1);
-    this.#timer.initWithCallback(() => this.checkDue(), delay + 50, Ci.nsITimer.TYPE_ONE_SHOT);
+    const delay = Math.min(Math.max(next - Date.now(), 0) + 50, 2 ** 31 - 1);
+    this.#timer.initWithCallback(() => this.checkDue(), delay, Ci.nsITimer.TYPE_ONE_SHOT);
   }
 
   /** Wakes everything that is due. */
@@ -274,6 +310,11 @@ class TabSnoozeStore {
     return this.#enqueue(async () => {
       if (!this.#startupDone) {
         return;
+      }
+      if (this.#dirty) {
+        await this.#save(this.entries, this.#waking).catch(e =>
+          console.error("Zen Tab Snooze:", e)
+        );
       }
       const now = Date.now();
       const due = this.entries.filter(entry => {
@@ -294,9 +335,16 @@ class TabSnoozeStore {
     });
   }
 
-  /** Runs tasks one after another, after the file is loaded. */
+  /** Serialize all mutations, including session writes, across windows. */
   #enqueue(task) {
-    const run = this.#queue.then(() => this.load()).then(task);
+    const run = this.#queue.then(async () => {
+      await this.load();
+      if (this.#startupDone && !this.#reconciled) {
+        await this.#reconcileWaking();
+        this.#reconciled = true;
+      }
+      return task();
+    });
     this.#queue = run.catch(e => console.error("Zen Tab Snooze:", e));
     return run;
   }
@@ -342,9 +390,13 @@ class TabSnoozeStore {
     }
     if (woken.length) {
       const wokenAt = Date.now();
-      this.entries = this.entries.filter(entry => !done.has(entry.id));
-      this.#waking.push(...woken.map(entry => ({ entry, wokenAt })));
-      await this.#changed().catch(() => {});
+      await this.#commit(
+        this.entries.filter(entry => !done.has(entry.id)),
+        {
+          waking: [...this.#waking, ...woken.map(entry => ({ entry, wokenAt }))],
+          alreadyOpened: true,
+        }
+      );
     } else {
       this.#schedule();
     }
@@ -353,12 +405,17 @@ class TabSnoozeStore {
 
   /** The session store wrote its file: woken tabs older than that are safe now. */
   #onSessionWritten() {
-    const cutoff = Date.now() - PERSIST_GRACE_MS;
-    const before = this.#waking.length;
-    this.#waking = this.#waking.filter(item => item.wokenAt > cutoff);
-    if (this.#waking.length !== before) {
-      this.#save().catch(() => {});
+    if (!this.#reconciled || !this.#waking.length) {
+      return;
     }
+    const cutoff = Date.now() - PERSIST_GRACE_MS;
+    this.#enqueue(async () => {
+      const pending = this.#waking.filter(item => item.wokenAt > cutoff);
+      if (pending.length !== this.#waking.length) {
+        await this.#save(this.entries, pending);
+        this.#waking = pending;
+      }
+    });
   }
 
   observe(_subject, topic) {

@@ -56,10 +56,12 @@ zen-tab-snooze-panel-date = Datum
 zen-tab-snooze-panel-time = Uhrzeit
 zen-tab-snooze-panel-duration = Snoozen für
 zen-tab-snooze-panel-unit = Einheit
+zen-tab-snooze-clock-minutes = Minuten
+zen-tab-snooze-clock-hours = Stunden
 zen-tab-snooze-unit-minutes =
-    .label = Minuten
+    .label = { zen-tab-snooze-clock-minutes }
 zen-tab-snooze-unit-hours =
-    .label = Stunden
+    .label = { zen-tab-snooze-clock-hours }
 zen-tab-snooze-unit-days =
     .label = Tage
 zen-tab-snooze-unit-weeks =
@@ -73,7 +75,9 @@ zen-tab-snooze-panel-confirm = Snoozen
 zen-tab-snooze-panel-save = Speichern
 # $when: z. B. "morgen 09:00"
 zen-tab-snooze-panel-summary = Zurück: { $when }
-zen-tab-snooze-panel-past = Liegt in der Vergangenheit
+zen-tab-snooze-panel-past = Bitte eine spätere Zeit wählen
+zen-tab-snooze-panel-invalid-time = Ungültige Uhrzeit
+zen-tab-snooze-panel-invalid-duration = Dauer muss größer als 0 sein
 
 ## Hinweise
 
@@ -87,12 +91,21 @@ zen-tab-snooze-toast-snoozed-indefinitely =
         [1] Tab gesnoozt
        *[other] { $tabCount } Tabs gesnoozt
     }
+zen-tab-snooze-dismiss-alarm =
+    .title = Markierung entfernen, ohne den Tab zu öffnen
 zen-tab-snooze-toast-woke =
     { $tabCount ->
         [1] Tab ist zurück
        *[other] { $tabCount } Tabs sind zurück
     }
 zen-tab-snooze-toast-failed = Snoozen fehlgeschlagen, Tab bleibt offen
+zen-tab-snooze-toast-save-failed = Änderungen konnten nicht gespeichert werden
+zen-tab-snooze-toast-load-failed = Gesnoozte Tabs konnten nicht geladen werden
+zen-tab-snooze-toast-wake-failed = Nicht alle Tabs konnten zurückgeholt werden
+zen-tab-snooze-toast-undo =
+    .label = Rückgängig
+zen-tab-snooze-toast-show =
+    .label = Anzeigen
 zen-tab-snooze-toast-removed = Snooze entfernt
 zen-tab-snooze-notification-title =
     { $tabCount ->
@@ -103,7 +116,6 @@ zen-tab-snooze-notification-title =
 ## Bibliothek
 
 zen-tab-snooze-library-title = Gesnoozt
-zen-tab-snooze-library-tab = Snoozed
 zen-tab-snooze-library-search =
     .placeholder = Suchen…
 zen-tab-snooze-library-filter-title = Gesnoozte Tabs filtern…

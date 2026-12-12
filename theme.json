@@ -6,10 +6,10 @@
   "readme": "https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/README.md",
   "image": "https://raw.githubusercontent.com/j-gaertig/tab-snooze-zen/main/assets/screenshot.png",
   "author": "j-gaertig",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "tags": ["tabs", "snooze", "productivity"],
   "createdAt": "2026-12-03",
-  "updatedAt": "2026-12-06T08:12:00Z",
+  "updatedAt": "2026-12-12T11:19:52Z",
   "scripts": {
     "src/JS/zen-tab-snooze.uc.mjs": {
       "include": ["chrome://browser/content/browser.xhtml"]

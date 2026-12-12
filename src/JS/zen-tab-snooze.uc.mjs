@@ -81,11 +81,6 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
-/** Fluent arguments as the data-l10n-args attribute wants them. */
-function l10nArgs(args) {
-  return JSON.stringify(args);
-}
-
 const locale = Services.locale.appLocaleAsBCP47;
 const fmt = {
   time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }),
@@ -146,16 +141,16 @@ function whenText(ts) {
   return `${dayText(ts)} ${time}`;
 }
 
-/** Short hint next to a preset: just the time up to tomorrow, then "Mon 9:00 AM", then "Dec 8". */
+/** Short hint for menu items whose label does not already specify the date. */
 function hintText(ts) {
   if (ts === null) {
     return "";
   }
   const days = daysFromToday(ts);
-  if (days <= 1) {
+  if (days === 0) {
     return fmt.time.format(ts);
   }
-  if (days < 7) {
+  if (days > 0 && days < 7) {
     return `${fmt.weekdayShort.format(ts)} ${fmt.time.format(ts)}`;
   }
   return fmt.date.format(ts);
@@ -177,6 +172,11 @@ function atHour(date, hour) {
   const d = new Date(date);
   d.setHours(hour, 0, 0, 0);
   return d;
+}
+
+function hourPref(name, fallback) {
+  const hour = pref.int(name, fallback);
+  return hour >= 0 && hour <= 23 ? hour : fallback;
 }
 
 function addDays(date, days) {
@@ -209,13 +209,13 @@ function daysUntil(date, iso) {
  * @returns {{id: string, l10nId?: string, label?: string, wakeAt: number|null}[]}
  */
 function presets(now = new Date()) {
-  const morning = pref.int("morning-hour", 9);
-  const evening = pref.int("evening-hour", 18);
+  const morning = hourPref("morning-hour", 9);
+  const evening = hourPref("evening-hour", 18);
   const tomorrow = atHour(addDays(now, 1), morning);
   const list = [];
   const seen = new Set();
   const push = preset => {
-    const key = preset.wakeAt === null ? "never" : Math.round(preset.wakeAt / MS.m);
+    const key = preset.wakeAt === null ? "never" : Math.floor(preset.wakeAt / MS.m);
     if ((preset.wakeAt === null || preset.wakeAt > now.getTime()) && !seen.has(key)) {
       seen.add(key);
       list.push(preset);
@@ -226,11 +226,15 @@ function presets(now = new Date()) {
     const duration = id.match(/^(\d+)\s*([mhdw])$/);
     if (duration) {
       const [, amount, unit] = duration;
+      const wakeAt = now.getTime() + Number(amount) * MS[unit];
+      if (!Number.isFinite(new Date(wakeAt).getTime())) {
+        continue;
+      }
       const units = { m: "minute", h: "hour", d: "day", w: "week" };
       push({
         id,
         label: capitalize(fmt.rel.format(Number(amount), units[unit])),
-        wakeAt: now.getTime() + Number(amount) * MS[unit],
+        wakeAt,
       });
       continue;
     }
@@ -251,16 +255,12 @@ function presets(now = new Date()) {
           break;
         }
         const at = atHour(addDays(now, daysUntil(now, WEEKEND[0])), morning);
-        if (at.getTime() !== tomorrow.getTime()) {
-          push({ id, l10nId: "zen-tab-snooze-preset-weekend", wakeAt: at.getTime() });
-        }
+        push({ id, l10nId: "zen-tab-snooze-preset-weekend", wakeAt: at.getTime() });
         break;
       }
       case "nextweek": {
         const at = atHour(addDays(now, daysUntil(now, FIRST_DAY)), morning);
-        if (at.getTime() !== tomorrow.getTime()) {
-          push({ id, l10nId: "zen-tab-snooze-preset-nextweek", wakeAt: at.getTime() });
-        }
+        push({ id, l10nId: "zen-tab-snooze-preset-nextweek", wakeAt: at.getTime() });
         break;
       }
       case "indefinitely":
@@ -271,13 +271,50 @@ function presets(now = new Date()) {
   return list;
 }
 
-/** Shows a Zen toast; messageId is a Fluent id. */
-function toast(messageId, options = {}) {
+/** Keep Zen's placement, animation and timeout, with a localized text action. */
+async function toast(messageId, { button, ...options } = {}) {
   try {
-    window.gZenUIManager?.showToast(messageId, options);
+    const manager = window.gZenUIManager;
+    if (button) {
+      options.button = {
+        id: button.id,
+        command: async event => {
+          const action = event.currentTarget;
+          if (action.disabled) {
+            return;
+          }
+          action.disabled = true;
+          try {
+            await button.command();
+            if (action.isConnected) {
+              manager.hideToast?.(messageId);
+            }
+          } catch {
+            action.disabled = false;
+            saveFailed();
+          }
+        },
+      };
+    }
+    const shown = manager?.showToast(messageId, options);
+    // Zen builds the XUL button synchronously and reuses the toast by message id.
+    const action = document.querySelector(
+      `#zen-toast-container .zen-toast:has(label[data-l10n-id="${messageId}"]) > button`
+    );
+    if (action && button) {
+      const label = button.id.endsWith("-show") ? "show" : "undo";
+      document.l10n.setAttributes(action, `zen-tab-snooze-toast-${label}`);
+    } else {
+      action?.remove();
+    }
+    await shown;
   } catch (e) {
     console.error("Zen Tab Snooze: toast failed", e);
   }
+}
+
+function saveFailed() {
+  toast("zen-tab-snooze-toast-save-failed", { timeout: 4000 });
 }
 
 /** "github.com" for "https://www.github.com/...". */
@@ -390,7 +427,8 @@ function spaceById(id) {
 function canSnooze(tab) {
   return (
     !isPrivate &&
-    tab &&
+    tab?.isConnected &&
+    tab.ownerDocument === document &&
     !tab.closing &&
     tab.linkedBrowser &&
     !tab.hasAttribute("zen-empty-tab") &&
@@ -407,26 +445,28 @@ function tabUrl(tab, state) {
   return current && current !== "about:blank" ? current : entry?.url || current || "";
 }
 
-/** Makes sure the session store has the tab's latest history before we copy it. */
-async function flushTabs(tabs) {
-  let flusher = null;
+function getTabStateFlusher() {
   for (const url of [
     "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
     "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
   ]) {
     try {
-      flusher = ChromeUtils.importESModule(url).TabStateFlusher;
-      break;
+      return ChromeUtils.importESModule(url).TabStateFlusher;
     } catch {}
   }
-  if (!flusher) {
+}
+
+/** Avoid closing or restoring an empty tab when history hasn't been recorded yet. */
+function ensureHistory(state, url, title) {
+  if (state.entries?.length) {
     return;
   }
-  await Promise.all(
-    tabs.map(tab =>
-      flusher.flush(tab.linkedBrowser).catch(e => console.warn("Zen Tab Snooze: flush failed", e))
-    )
-  );
+  const fallback = fallbackHistoryEntry(url, title, state.userContextId || 0);
+  if (!fallback) {
+    throw new Error("No restorable tab history");
+  }
+  state.entries = [fallback];
+  state.index = 1;
 }
 
 /**
@@ -450,14 +490,7 @@ function entryFromTab(tab, wakeAt) {
     delete state.groupId;
   }
   const url = tabUrl(tab, state);
-  if (!state.entries?.length && url) {
-    // Nothing recorded yet (a tab that has only just opened): keep at least the page.
-    const fallback = fallbackHistoryEntry(url, tab.label, state.userContextId || 0);
-    if (fallback) {
-      state.entries = [fallback];
-      state.index = 1;
-    }
-  }
+  ensureHistory(state, url, tab.label);
   const image = tab.getAttribute("image") || state.image || "";
   const activeSpace = window.gZenWorkspaces?.activeWorkspace || "";
   return {
@@ -474,6 +507,9 @@ function entryFromTab(tab, wakeAt) {
   };
 }
 
+const snoozing = new WeakSet();
+const flusher = getTabStateFlusher();
+
 /**
  * Snoozes tabs: saves them and closes them. Essentials are copied instead and
  * stay open.
@@ -481,13 +517,10 @@ function entryFromTab(tab, wakeAt) {
  * @param {MozTabbrowserTab[]} tabs
  * @param {number|null} wakeAt - When they come back (ms since epoch), null for never
  */
-/** @type {WeakSet<MozTabbrowserTab>} Tabs between "snooze" and closed */
-const snoozing = new WeakSet();
-
 async function snoozeTabs(tabs, wakeAt) {
   // Tabs already being snoozed are left alone, so they can't be saved twice.
   tabs = [...new Set(tabs)].filter(tab => canSnooze(tab) && !snoozing.has(tab));
-  if (!tabs.length || (wakeAt !== null && !(wakeAt > Date.now()))) {
+  if (!tabs.length || (wakeAt !== null && !(Number.isFinite(wakeAt) && wakeAt > Date.now()))) {
     return;
   }
   for (const tab of tabs) {
@@ -508,16 +541,17 @@ async function snoozeReservedTabs(tabs, wakeAt) {
   if (closing.length && (await gBrowser.runBeforeUnloadForTabs(closing))) {
     return;
   }
-  tabs = tabs.filter(tab => !tab.closing && tab.isConnected);
-  await flushTabs(tabs);
-  tabs = tabs.filter(tab => !tab.closing && tab.isConnected);
-  if (!tabs.length) {
-    return;
-  }
-  const wasSelected =
-    tabs.includes(gBrowser.selectedTab) && !gBrowser.selectedTab.hasAttribute("zen-essential");
-  const entries = tabs.map(tab => entryFromTab(tab, wakeAt));
+  let entries;
+  const selected = gBrowser.selectedTab;
   try {
+    if (flusher) {
+      await Promise.all(tabs.filter(canSnooze).map(tab => flusher.flush(tab.linkedBrowser)));
+    }
+    tabs = tabs.filter(canSnooze);
+    if (!tabs.length || (wakeAt !== null && wakeAt <= Date.now())) {
+      return;
+    }
+    entries = tabs.map(tab => entryFromTab(tab, wakeAt));
     await TabSnooze.add(entries);
   } catch (e) {
     // Not saved, so the tabs must stay open.
@@ -525,7 +559,7 @@ async function snoozeReservedTabs(tabs, wakeAt) {
     toast("zen-tab-snooze-toast-failed", { timeout: 4000 });
     return;
   }
-  const toClose = tabs.filter(tab => !tab.hasAttribute("zen-essential"));
+  const toClose = tabs.filter((tab, index) => !entries[index].copy && canSnooze(tab));
   if (toClose.length) {
     gBrowser.removeTabs(toClose, {
       animate: true,
@@ -535,24 +569,31 @@ async function snoozeReservedTabs(tabs, wakeAt) {
     });
   }
 
-  showSnoozedToast(entries.length, wakeAt, () => {
+  const selectedId = entries[tabs.indexOf(selected)]?.id;
+  const copies = entries.filter(entry => entry.copy).map(entry => entry.id);
+  const closed = entries.filter(entry => !entry.copy).map(entry => entry.id);
+  const select = toClose.includes(selected);
+  showSnoozedToast(entries.length, wakeAt, async () => {
     // Copies of essentials are simply dropped again; closed tabs come back.
-    TabSnooze.remove(entries.filter(entry => entry.copy).map(entry => entry.id));
-    TabSnooze.wake(
-      entries.filter(entry => !entry.copy).map(entry => entry.id),
-      { window, reason: "undo", select: wasSelected }
-    );
+    if (copies.length) {
+      await TabSnooze.remove(copies);
+    }
+    if (closed.length) {
+      await TabSnooze.wake(closed, { window, reason: "undo", select, selectedId });
+    }
   });
 }
 
 /** "Snoozed until …", with an undo button if `undo` is given. */
 function showSnoozedToast(tabCount, wakeAt, undo) {
+  const id =
+    wakeAt === null ? "zen-tab-snooze-toast-undo-indefinitely" : "zen-tab-snooze-toast-undo";
   toast(
     wakeAt === null ? "zen-tab-snooze-toast-snoozed-indefinitely" : "zen-tab-snooze-toast-snoozed",
     {
       l10nArgs: wakeAt === null ? { tabCount } : { tabCount, when: whenText(wakeAt) },
       timeout: 4000,
-      button: undo ? { id: "zen-tab-snooze-toast-undo", command: undo } : undefined,
+      button: undo ? { id, command: undo } : undefined,
     }
   );
 }
@@ -582,13 +623,7 @@ function restoreEntry(entry, index) {
   }
   const userContextId = state.userContextId || 0;
   state.hidden = false;
-  if (!state.entries?.length && entry.url) {
-    const fallback = fallbackHistoryEntry(entry.url, entry.title, userContextId);
-    if (fallback) {
-      state.entries = [fallback];
-      state.index = 1;
-    }
-  }
+  ensureHistory(state, entry.url, entry.title);
   // Snoozes from before essentials were copied may still carry the flag.
   if (state.zenEssential) {
     state.zenEssential = false;
@@ -607,12 +642,17 @@ function restoreEntry(entry, index) {
       tabGroup,
     });
   let tab;
-  if (typeof workspaces?.getContextIdIfNeeded === "function") {
+  if (workspaces?.shouldForceContainerTabsToWorkspace && workspaces.getContextIdIfNeeded) {
+    const original = Object.getOwnPropertyDescriptor(workspaces, "getContextIdIfNeeded");
     workspaces.getContextIdIfNeeded = () => [userContextId, false, undefined];
     try {
       tab = addTab();
     } finally {
-      delete workspaces.getContextIdIfNeeded;
+      if (original) {
+        Object.defineProperty(workspaces, "getContextIdIfNeeded", original);
+      } else {
+        delete workspaces.getContextIdIfNeeded;
+      }
     }
   } else {
     tab = addTab();
@@ -662,7 +702,7 @@ async function selectTab(tab) {
  */
 async function wakeEntries(
   entries,
-  { reason = "user", select = false, keepLibraryOpen = false } = {}
+  { reason = "user", select = false, selectedId, keepLibraryOpen = false } = {}
 ) {
   const woken = [];
   const tabs = [];
@@ -673,7 +713,7 @@ async function wakeEntries(
         woken.push(entry);
         tabs.push(tab);
       } catch (e) {
-        console.error("Zen Tab Snooze: could not restore", entry.url, e);
+        console.error("Zen Tab Snooze: could not restore", entry.id, e);
       }
     });
   // The Library closes when a tab opens, unless the tab is opened inside this.
@@ -683,17 +723,20 @@ async function wakeEntries(
   } else {
     restoreAll();
   }
+  if (tabs.length < entries.length && reason !== "timer") {
+    toast("zen-tab-snooze-toast-wake-failed", { timeout: 4000 });
+  }
   if (!tabs.length) {
     return woken;
   }
   select ||= reason === "timer" && pref.bool("select-on-wake", false);
   if (select) {
-    await selectTab(tabs[0]);
+    await selectTab(tabs[woken.findIndex(entry => entry.id === selectedId)] ?? tabs[0]);
   }
   if (reason === "timer") {
     for (const tab of tabs) {
       if (!tab.selected) {
-        tab.setAttribute("zen-tab-snooze-woke", "true");
+        markWokenTab(tab);
       }
     }
     notifyWoke(woken, tabs);
@@ -736,9 +779,33 @@ function notifyWoke(entries, tabs) {
     .catch(e => console.error("Zen Tab Snooze: notification failed", e));
 }
 
-/** The outline on a woken tab goes away once it is looked at. */
-function clearWokeMark(event) {
-  event.target?.removeAttribute?.("zen-tab-snooze-woke");
+/** A returned tab can be acknowledged without switching to it. */
+function markWokenTab(tab) {
+  const content = tab.querySelector(".tab-content");
+  const alarm = el("html:button", {
+    type: "button",
+    class: "zts-wake-alarm",
+    "data-l10n-id": "zen-tab-snooze-dismiss-alarm",
+    // Zen selects tabs on mousedown, before the click reaches the button.
+    onmousedown(event) {
+      if (event.button === 0) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    onclick(event) {
+      event.stopPropagation();
+      dismiss();
+    },
+  });
+  function dismiss() {
+    tab.removeEventListener("TabSelect", dismiss);
+    tab.removeAttribute("zen-tab-snooze-woke");
+    alarm.remove();
+  }
+  tab.setAttribute("zen-tab-snooze-woke", "true");
+  content.insertBefore(alarm, content.querySelector(".tab-close-button"));
+  tab.addEventListener("TabSelect", dismiss);
 }
 
 // --- Snooze menu -------------------------------------------------------------
@@ -753,7 +820,9 @@ function clearWokeMark(event) {
 function fillSnoozeMenu(popup, choose, custom) {
   popup.replaceChildren();
   for (const preset of presets()) {
-    const item = el("menuitem", { acceltext: hintText(preset.wakeAt) || undefined });
+    const hint =
+      preset.id === "tomorrow" ? fmt.time.format(preset.wakeAt) : hintText(preset.wakeAt);
+    const item = el("menuitem", { acceltext: hint || undefined });
     if (preset.l10nId) {
       document.l10n.setAttributes(item, `${preset.l10nId}-item`);
     } else {
@@ -762,7 +831,9 @@ function fillSnoozeMenu(popup, choose, custom) {
     item.addEventListener("command", () => choose(preset.wakeAt));
     popup.append(item);
   }
-  popup.append(el("menuseparator"));
+  if (popup.childElementCount) {
+    popup.append(el("menuseparator"));
+  }
   const item = el("menuitem", { "data-l10n-id": "zen-tab-snooze-custom-item" });
   // Let the menu finish closing before the panel opens.
   item.addEventListener("command", () => setTimeout(custom, 0));
@@ -835,17 +906,12 @@ const customPanel = {
         control,
       ]);
     };
+    const units = { m: "minutes", h: "hours", d: "days", w: "weeks" };
+    const items = Object.entries(units).map(([value, name]) =>
+      el("menuitem", { value, "data-l10n-id": `zen-tab-snooze-unit-${name}` })
+    );
     const unitList = el("menulist", { class: "zts-input zts-unit", sizetopopup: "none" }, [
-      el("menupopup", {}, [
-        ...[
-          ["m", "minutes"],
-          ["h", "hours"],
-          ["d", "days"],
-          ["w", "weeks"],
-        ].map(([value, name]) =>
-          el("menuitem", { value, "data-l10n-id": `zen-tab-snooze-unit-${name}` })
-        ),
-      ]),
+      el("menupopup", {}, items),
     ]);
     unitList.addEventListener("command", () => {
       this.unit = unitList.value;
@@ -864,22 +930,24 @@ const customPanel = {
         el("html:div", { class: "zts-title", id: "zen-tab-snooze-panel-heading" }),
         el("html:div", { class: "zts-subtitle" }),
       ]),
-      el("html:div", { class: "zts-modes", role: "tablist" }, [
-        el("html:button", {
-          class: "zts-mode",
-          role: "tab",
-          "data-mode": "date",
-          "data-l10n-id": "zen-tab-snooze-panel-mode-date",
-          onclick: () => this.setMode("date"),
-        }),
-        el("html:button", {
-          class: "zts-mode",
-          role: "tab",
-          "data-mode": "duration",
-          "data-l10n-id": "zen-tab-snooze-panel-mode-duration",
-          onclick: () => this.setMode("duration"),
-        }),
-      ]),
+      el(
+        "html:div",
+        { class: "zts-modes", role: "group", "aria-labelledby": "zen-tab-snooze-panel-heading" },
+        [
+          el("html:button", {
+            class: "zts-mode",
+            "data-mode": "date",
+            "data-l10n-id": "zen-tab-snooze-panel-mode-date",
+            onclick: () => this.setMode("date"),
+          }),
+          el("html:button", {
+            class: "zts-mode",
+            "data-mode": "duration",
+            "data-l10n-id": "zen-tab-snooze-panel-mode-duration",
+            onclick: () => this.setMode("duration"),
+          }),
+        ]
+      ),
       // Both modes are two fields side by side, so the panel keeps its size.
       el("html:div", { class: "zts-fields", "data-mode": "date" }, [
         field(
@@ -935,7 +1003,7 @@ const customPanel = {
         field("zen-tab-snooze-panel-unit", unitList),
       ]),
       el("html:div", { class: "zts-footer" }, [
-        el("html:span", { class: "zts-summary" }),
+        el("html:span", { class: "zts-summary", role: "status" }),
         el("html:button", {
           class: "zts-button",
           "data-l10n-id": "zen-tab-snooze-panel-cancel",
@@ -973,7 +1041,7 @@ const customPanel = {
               [el("html:img", { src: `${ZEN_ICONS}arrow-right.svg`, alt: "" })]
             ),
           ]),
-          el("html:div", { class: "zts-cal-grid", role: "grid" }),
+          el("html:div", { class: "zts-cal-grid" }),
         ]),
       ]
     );
@@ -994,7 +1062,7 @@ const customPanel = {
       const text = hour12 ? fmt.hour.format(new Date(2000, 0, 1, h)) : pad2(h);
       hourList.append(clockItem(h, text, () => this.setTime(h, null)));
     }
-    for (let m = 0; m < 60; m += 5) {
+    for (let m = 0; m < 60; m++) {
       minuteList.append(
         clockItem(m, pad2(m), () => {
           this.setTime(null, m);
@@ -1008,14 +1076,21 @@ const customPanel = {
       { class: "zts-calendar zts-clock", type: "arrow", orient: "vertical", noautofocus: true },
       [
         el("html:div", { class: "zts-cal zts-clock-cols" }, [
+          el("html:span", {
+            class: "zts-cal-weekday",
+            "data-l10n-id": "zen-tab-snooze-clock-hours",
+          }),
+          el("html:span", {
+            class: "zts-cal-weekday",
+            "data-l10n-id": "zen-tab-snooze-clock-minutes",
+          }),
           hourList,
-          el("html:span", { class: "zts-clock-sep", text: ":" }),
           minuteList,
         ]),
       ]
     );
     clock.addEventListener("popupshown", () => {
-      for (const item of clock.querySelectorAll(".zts-clock-item[selected]")) {
+      for (const item of clock.querySelectorAll('.zts-clock-item[aria-pressed="true"]')) {
         const list = item.parentNode;
         list.scrollTop = item.offsetTop - (list.clientHeight - item.offsetHeight) / 2;
       }
@@ -1059,6 +1134,7 @@ const customPanel = {
       true
     );
     panel.addEventListener("keydown", event => this.onKeyDown(event));
+    let refresh;
     panel.addEventListener("popupshown", event => {
       if (event.target !== panel) {
         return;
@@ -1072,9 +1148,11 @@ const customPanel = {
       };
       focus();
       setTimeout(focus, 50);
+      refresh = setInterval(() => this.updateSummary(), 15000);
     });
     panel.addEventListener("popuphidden", event => {
       if (event.target === panel) {
+        clearInterval(refresh);
         this.target = null;
       }
     });
@@ -1113,7 +1191,7 @@ const customPanel = {
       rescheduling ? "zen-tab-snooze-panel-save" : "zen-tab-snooze-panel-confirm"
     );
 
-    const current = TabSnooze.get(target.entryIds?.[0])?.wakeAt;
+    const current = rescheduling ? TabSnooze.get(target.entryIds[0])?.wakeAt : null;
     const start = new Date(current && current > Date.now() ? current : Date.now() + MS.h);
     if (!current) {
       // A round time an hour or so from now.
@@ -1123,7 +1201,7 @@ const customPanel = {
     this.view = new Date(start.getFullYear(), start.getMonth(), 1);
     this.$(".zts-time").value = `${pad2(start.getHours())}:${pad2(start.getMinutes())}`;
     this.$(".zts-unit").value = this.unit;
-    this.setMode(mode ?? this.mode);
+    this.setMode(mode ?? (rescheduling ? "date" : this.mode));
     openNextTo(this.panel, anchor);
   },
 
@@ -1132,8 +1210,7 @@ const customPanel = {
     this.mode = mode;
     for (const button of this.panel.querySelectorAll(".zts-mode")) {
       const selected = button.dataset.mode === mode;
-      button.toggleAttribute("selected", selected);
-      button.setAttribute("aria-selected", String(selected));
+      button.setAttribute("aria-pressed", String(selected));
     }
     for (const fields of this.panel.querySelectorAll(".zts-fields")) {
       fields.toggleAttribute("inactive", fields.dataset.mode !== mode);
@@ -1187,10 +1264,14 @@ const customPanel = {
   },
 
   renderClock() {
-    const [hours, minutes] = (this.$(".zts-time").value || "").split(":").map(Number);
+    const [hours, minutes] = this.$(".zts-time").value.split(":");
     for (const item of this.clock.querySelectorAll(".zts-clock-item")) {
-      const value = item.parentNode.dataset.part === "hours" ? hours : minutes;
-      item.toggleAttribute("selected", Number(item.dataset.value) === value);
+      const isMinute = item.parentNode.dataset.part === "minutes";
+      const value = Number(item.dataset.value);
+      const selected = pad2(value) === (isMinute ? minutes : hours);
+      // Keep five-minute steps, but always include a manually entered minute.
+      item.hidden = isMinute && value % 5 !== 0 && !selected;
+      item.setAttribute("aria-pressed", String(selected));
     }
   },
 
@@ -1231,7 +1312,7 @@ const customPanel = {
     const lead = (isoDay(view) - FIRST_DAY + 7) % 7;
     let day = addDays(view, -lead);
     for (let i = 0; i < 42; i++, day = addDays(day, 1)) {
-      if (i >= 35 && day.getMonth() !== view.getMonth()) {
+      if (i === 35 && day.getMonth() !== view.getMonth()) {
         break;
       }
       const date = new Date(day);
@@ -1242,7 +1323,8 @@ const customPanel = {
           disabled: date < today,
           "other-month": date.getMonth() !== view.getMonth(),
           today: date.getTime() === today.getTime(),
-          selected: date.getTime() === this.selectedDay.getTime(),
+          "aria-label": fmt.dateYear.format(date),
+          "aria-pressed": String(date.getTime() === this.selectedDay.getTime()),
           onclick: () => {
             this.selectedDay = date;
             this.calendar.hidePopup();
@@ -1266,19 +1348,25 @@ const customPanel = {
     }
     const at = new Date(this.selectedDay);
     at.setHours(hours, minutes, 0, 0);
+    // A local time skipped by the spring clock change must not silently shift.
+    if (at.getHours() !== hours || at.getMinutes() !== minutes) {
+      return null;
+    }
     return at.getTime();
   },
 
   updateSummary() {
     const wakeAt = this.wakeAt();
-    const ok = wakeAt && wakeAt > Date.now();
+    const ok = wakeAt !== null && wakeAt > Date.now();
     const summary = this.$(".zts-summary");
     if (ok) {
       document.l10n.setAttributes(summary, "zen-tab-snooze-panel-summary", {
-        when: whenText(wakeAt),
+        when: whenText(wakeAt).replaceAll(" ", "\u00a0"),
       });
     } else {
-      document.l10n.setAttributes(summary, "zen-tab-snooze-panel-past");
+      const error =
+        wakeAt !== null ? "past" : this.mode === "duration" ? "invalid-duration" : "invalid-time";
+      document.l10n.setAttributes(summary, `zen-tab-snooze-panel-${error}`);
     }
     summary.toggleAttribute("invalid", !ok);
     this.$(".zts-confirm").disabled = !ok;
@@ -1287,6 +1375,7 @@ const customPanel = {
   confirm() {
     const wakeAt = this.wakeAt();
     if (!(wakeAt > Date.now())) {
+      this.updateSummary();
       return;
     }
     const target = this.target;
@@ -1326,8 +1415,14 @@ const customPanel = {
 
 /** Gives snoozed tabs a new time. */
 async function rescheduleEntries(ids, wakeAt) {
-  await TabSnooze.reschedule(ids, wakeAt);
-  showSnoozedToast(ids.length, wakeAt);
+  try {
+    const count = await TabSnooze.reschedule(ids, wakeAt);
+    if (count) {
+      showSnoozedToast(count, wakeAt);
+    }
+  } catch {
+    saveFailed();
+  }
 }
 
 /** Opens the snooze menu for the selected tab(s), from the hotkey or the menu bar. */
@@ -1461,7 +1556,7 @@ function setupTabContextMenu() {
     {
       id: "zen-tab-snooze-context",
       "data-l10n-id": "zen-tab-snooze-context-menu",
-      "data-l10n-args": l10nArgs({ tabCount: 1 }),
+      "data-l10n-args": JSON.stringify({ tabCount: 1 }),
     },
     [popup]
   );
@@ -1526,7 +1621,6 @@ async function setupLibrarySection() {
   class ZenTabSnoozeLibrarySection extends ZenLibrarySearchSection {
     static id = SECTION_ID;
     static label = "zen-tab-snooze-library-title";
-    static tabLabel = "zen-tab-snooze-library-tab";
 
     static render(library) {
       return html`
@@ -1572,16 +1666,32 @@ async function setupLibrarySection() {
       this.#menu = null;
     }
 
-    onShown() {
-      super.onShown?.();
+    #startTicker() {
+      Services.prefs.setBoolPref(PREF + "library-active", true);
       this.requestUpdate();
       clearInterval(this.#ticker);
       // Keeps "in 5 min" and the day headings current.
       this.#ticker = setInterval(() => this.requestUpdate(), 30_000);
     }
 
+    onShown() {
+      super.onShown?.();
+      this.#startTicker();
+    }
+
+    onLibraryOpened() {
+      super.onLibraryOpened?.();
+      this.#startTicker();
+    }
+
+    onLibraryClosing() {
+      super.onLibraryClosing?.();
+      clearInterval(this.#ticker);
+    }
+
     onHidden() {
       super.onHidden?.();
+      Services.prefs.clearUserPref(PREF + "library-active");
       clearInterval(this.#ticker);
     }
 
@@ -1610,22 +1720,14 @@ async function setupLibrarySection() {
       ];
     }
 
-    onSearchChanged() {
-      this.requestUpdate();
-    }
-
-    onFiltersChanged() {
-      this.requestUpdate();
-    }
-
-    get #entries() {
+    #entries(list) {
       const query = this.searchQuery.toLowerCase();
-      const spaceFilter = spaces()
+      const spaceFilter = list
         .filter(space => this.isFilterActive("space", space.uuid))
         .map(space => space.uuid);
       return TabSnooze.entries.filter(
         entry =>
-          (!query || `${entry.title} ${entry.url}`.toLowerCase().includes(query)) &&
+          (!query || `${entry.title ?? ""} ${entry.url}`.toLowerCase().includes(query)) &&
           (!spaceFilter.length || spaceFilter.includes(entry.workspaceId))
       );
     }
@@ -1641,7 +1743,10 @@ async function setupLibrarySection() {
     }
 
     async #remove(entry) {
-      const [removed] = await TabSnooze.remove([entry.id]);
+      const [removed] = await TabSnooze.remove([entry.id]).catch(() => {
+        saveFailed();
+        return [];
+      });
       if (!removed) {
         return;
       }
@@ -1738,8 +1843,22 @@ async function setupLibrarySection() {
 
     // Rendering
 
-    #renderEntry(entry) {
-      const space = spaces().length > 1 ? spaceById(entry.workspaceId) : null;
+    #rowAction(name, icon, run) {
+      return html`
+        <toolbarbutton
+          class="toolbarbutton-1"
+          data-l10n-id=${`zen-tab-snooze-row-${name}`}
+          @click=${event => {
+            event.stopPropagation();
+            run(event.currentTarget);
+          }}
+        >
+          <img class="toolbarbutton-icon" src=${`${ZEN_ICONS}${icon}.svg`} alt="" />
+        </toolbarbutton>
+      `;
+    }
+
+    #renderEntry(entry, space) {
       const spaceIcon = space?.icon && !space.icon.includes("/") ? `${space.icon} ` : "";
       const due = entry.wakeAt !== null && entry.wakeAt <= Date.now();
       const sep = html`<span class="zen-tab-snooze-sep">·</span>`;
@@ -1750,6 +1869,7 @@ async function setupLibrarySection() {
           tabindex="0"
           role="button"
           aria-label=${entry.title || entry.url}
+          title=${entry.title || entry.url}
           @click=${() => this.#wake(entry)}
           @keydown=${event => {
             if (event.target !== event.currentTarget) {
@@ -1782,7 +1902,10 @@ async function setupLibrarySection() {
               decoding="async"
               alt=""
               @error=${event => {
-                event.target.src = `${ZEN_ICONS}selectable/globe.svg`;
+                const fallback = `${ZEN_ICONS}selectable/globe.svg`;
+                if (event.target.src !== fallback) {
+                  event.target.src = fallback;
+                }
               }}
             />
             ${entry.pinned ? html`<span class="zen-tab-snooze-row-pin"></span>` : ""}
@@ -1803,36 +1926,9 @@ async function setupLibrarySection() {
             </span>
           </div>
           <div class="zen-library-row-actions">
-            <toolbarbutton
-              class="toolbarbutton-1"
-              data-l10n-id="zen-tab-snooze-row-remove"
-              @click=${event => {
-                event.stopPropagation();
-                this.#remove(entry);
-              }}
-            >
-              <img class="toolbarbutton-icon" src="${ZEN_ICONS}trash.svg" alt="" />
-            </toolbarbutton>
-            <toolbarbutton
-              class="toolbarbutton-1"
-              data-l10n-id="zen-tab-snooze-row-reschedule"
-              @click=${event => {
-                event.stopPropagation();
-                this.#reschedule(entry, event.currentTarget);
-              }}
-            >
-              <img class="toolbarbutton-icon" src="${ZEN_ICONS}selectable/time.svg" alt="" />
-            </toolbarbutton>
-            <toolbarbutton
-              class="toolbarbutton-1"
-              data-l10n-id="zen-tab-snooze-row-wake"
-              @click=${event => {
-                event.stopPropagation();
-                this.#wake(entry);
-              }}
-            >
-              <img class="toolbarbutton-icon" src="${ZEN_ICONS}u-turn-to-left.svg" alt="" />
-            </toolbarbutton>
+            ${this.#rowAction("remove", "trash", () => this.#remove(entry))}
+            ${this.#rowAction("reschedule", "selectable/time", anchor => this.#reschedule(entry, anchor))}
+            ${this.#rowAction("wake", "u-turn-to-left", () => this.#wake(entry))}
           </div>
         </div>
       `;
@@ -1848,7 +1944,9 @@ async function setupLibrarySection() {
     }
 
     renderItems() {
-      const entries = this.#entries;
+      const list = spaces();
+      const byId = new Map(list.map(space => [space.uuid, space]));
+      const entries = this.#entries(list);
       if (!entries.length) {
         return this.#renderEmpty();
       }
@@ -1876,7 +1974,7 @@ async function setupLibrarySection() {
             ${repeat(
               group.entries,
               entry => entry.id,
-              entry => this.#renderEntry(entry)
+              entry => this.#renderEntry(entry, byId.size > 1 && byId.get(entry.workspaceId))
             )}
           </div>
         `
@@ -1900,8 +1998,13 @@ async function setupLibrarySection() {
     }
     sections[SECTION_ID] ??= ZenTabSnoozeLibrarySection;
     library.zenLibrarySections = sections;
-    // The Library falls back to History if it remembered a section it didn't know yet.
-    if (Services.prefs.getStringPref("zen.library.last-tab", "") === SECTION_ID) {
+    // Zen overwrites unknown section ids with "history" before Sine loads.
+    const lastTab = Services.prefs.getStringPref("zen.library.last-tab", "");
+    const hidden = Services.prefs.getStringPref("zen.library.hidden-tabs", "").split(",");
+    if (
+      !hidden.includes(SECTION_ID) &&
+      (lastTab === SECTION_ID || (lastTab === "history" && pref.bool("library-active", false)))
+    ) {
       library.activeTab = SECTION_ID;
     }
     library.requestUpdate();
@@ -1947,47 +2050,50 @@ function step(name, fn) {
 async function init() {
   document.l10n?.addResourceIds(["zen-tab-snooze.ftl"]);
   step("styles", loadStyles);
-  // Private windows get nothing: their tabs can't be snoozed, and the shared
-  // list of snoozed tabs belongs to normal windows.
-  if (isPrivate) {
-    return;
-  }
   step("library", setupLibrarySection);
   step("keys", setupCommandsAndKeys);
   step("menu bar", setupMenubar);
   step("tab context menu", setupTabContextMenu);
-  gBrowser.tabContainer.addEventListener("TabSelect", clearWokeMark);
 
-  await TabSnooze.load();
+  await TabSnooze.load().catch(() => toast("zen-tab-snooze-toast-load-failed", { timeout: 4000 }));
   await Promise.all([
     SessionStore.promiseAllWindowsRestored,
     window.gZenWorkspaces?.promiseInitialized,
   ]).catch(console.error);
+  if (window.closed) {
+    return;
+  }
   TabSnooze.registerWindow(window, wakeEntries);
   window.addEventListener("unload", () => TabSnooze.unregisterWindow(window), { once: true });
   TabSnooze.startupDone();
 }
 
-// For the Browser Console and tools/test.js.
-window.gZenTabSnooze = {
-  snoozeTabs,
-  snoozeSelectedTabs,
-  showSnoozedTabs,
-  presets,
-  panel: customPanel,
-  openSnoozeMenu,
-  store: TabSnooze,
-};
-
-if (gBrowserInit.delayedStartupFinished) {
-  init();
-} else {
-  const observer = subject => {
-    if (subject !== window) {
-      return;
-    }
-    Services.obs.removeObserver(observer, "browser-delayed-startup-finished");
-    init();
+// Never expose the shared list or commands in a private window.
+if (!isPrivate) {
+  // For the Browser Console and tools/test.js.
+  window.gZenTabSnooze = {
+    snoozeTabs,
+    snoozeSelectedTabs,
+    showSnoozedTabs,
+    presets,
+    panel: customPanel,
+    openSnoozeMenu,
+    store: TabSnooze,
   };
-  Services.obs.addObserver(observer, "browser-delayed-startup-finished");
+
+  if (gBrowserInit.delayedStartupFinished) {
+    init();
+  } else {
+    const cleanup = () => Services.obs.removeObserver(observer, "browser-delayed-startup-finished");
+    const observer = subject => {
+      if (subject !== window) {
+        return;
+      }
+      window.removeEventListener("unload", cleanup);
+      cleanup();
+      init();
+    };
+    Services.obs.addObserver(observer, "browser-delayed-startup-finished");
+    window.addEventListener("unload", cleanup, { once: true });
+  }
 }

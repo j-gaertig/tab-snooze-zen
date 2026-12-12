@@ -1,7 +1,8 @@
-8321b4df64559eb5a35949f0b4ca7e9e827614516e94d480aadf53503a85acea  src/JS/zen-tab-snooze.uc.mjs
-d3fd39dd9ee56bd2843eb3f173c3c51e8daf124ed81d371664fea05661602812  src/resources/zen-tab-snooze/TabSnooze.sys.mjs
+24131c3b516355c58b96647488250fc214d8bd82645d048d8c092087193de57b  src/JS/zen-tab-snooze.uc.mjs
+a259f886868ecae5f9ff8f978d47e37f16ac0a260fc4a594847bb79fb4686fcd  src/resources/zen-tab-snooze/TabSnooze.sys.mjs
+1735cd46d9f0215b1a2e3cfbac535ce4e7e18d62defe14740da3de4991e79850  src/resources/zen-tab-snooze/alarm.svg
 c723876206237dabe6752afde7f89723eb7d337e8a77d5b6cb66a023ac886096  src/resources/zen-tab-snooze/calendar.svg
-127850d0662b2360c028eb8ed155bdb49f547e40d19ca88d3f94cc723dfcd472  src/resources/zen-tab-snooze/locales/de/zen-tab-snooze.ftl
-3f1411c37c252401b24b62c43889605512dbd34bd880e1296dcd0ce4c92dd327  src/resources/zen-tab-snooze/locales/en-US/zen-tab-snooze.ftl
+bc94e6bbc4407e34a0e9fb556cb82f2ecda31d19ceab1b68ac564106dfda4d85  src/resources/zen-tab-snooze/locales/de/zen-tab-snooze.ftl
+01d4843d80d7fa4b3d725232586a3956115b6add5dcdc6cd12a21f56bb7f6e9c  src/resources/zen-tab-snooze/locales/en-US/zen-tab-snooze.ftl
 77a790ef12ba2d9073687dda3f127b4dd65d84ffcd240315ff3e6daf5a4573d7  src/resources/zen-tab-snooze/snooze-sprite.svg
-e15f48d3b26e879b309380d3c48f59de6b70f2dc42ae35cd8ea849b7f1f7b6c5  src/resources/zen-tab-snooze/zen-tab-snooze.css
+580344cf49755f33bb2a56490f1bc71da722c94939e9b99fe786d5bd3eae2506  src/resources/zen-tab-snooze/zen-tab-snooze.css
